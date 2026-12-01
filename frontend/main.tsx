@@ -3,6 +3,8 @@ import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {CandlestickSeries,HistogramSeries,createChart,CrosshairMode} from 'lightweight-charts';
 import {Activity,Archive,ArrowDownRight,ArrowUpRight,ChartNoAxesCombined,ChevronDown,ChevronRight,CircleDot,Database,FlaskConical,Globe2,History,Layers,LineChart,Network,Radio,RefreshCcw,Settings2,ShieldCheck,Upload,WifiOff} from 'lucide-react';
+import {api} from './api';
+import {GatewaySettings, MarketIntel, newProfile, type Profile} from './intelligence';
 import './style.css';
 
 const pages=[['预测中心',ChartNoAxesCombined],['市场情报',Radio],['历史验证',History],['模型实验室',FlaskConical],['系统设置',Settings2]] as const;
@@ -15,13 +17,6 @@ const num=(x:any)=>typeof x==='number'?x.toLocaleString('zh-CN'):'—';
 const move=(r:any)=>Math.expm1(r?.return_log||0);
 const yen=(currency:string,x:any)=>x==null?'—':(currency==='USD'?'$':'¥')+fixed(x);
 const sh=(x:string)=>x?.slice(0,12) || '—';
-async function api(path:string,body?:any){
- const r=await fetch('/api/v1'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined);
- let d:any;
- try{d=await r.json()}catch{throw new Error('本地服务未返回 JSON')}
- if(!r.ok)throw new Error(typeof d.detail==='string'?d.detail:'请求失败 · HTTP '+r.status);
- return d;
-}
 function Candle({bars,region,limit}:{bars:any[],region:string,limit:number}){
  const host=useRef<HTMLDivElement>(null);
  useEffect(()=>{
@@ -52,7 +47,9 @@ function BackLines({points=[]}:{points:any[]}){
 }
 const signalStub=[['基本面','缺少点时财报'],['量价因子','动量、波动、成交量'],['事件驱动','缺少历史事件'],['宏观政策','同市场指数对照'],['数学统计','Elastic Net、Logistic'],['机器学习','梯度提升树']];
 function App(){
- const [page,setPage]=useState(0),[symbol,setSymbol]=useState('BILI'),[h,setH]=useState(1),[range,setRange]=useState(90);
+ const [page,setPage]=useState(location.pathname==='/intel'?1:0),[symbol,setSymbol]=useState('BILI'),[h,setH]=useState(1),[range,setRange]=useState(90);
+ const [profiles,setProfiles]=useState([newProfile(1)]);
+ const nextProfile=useRef(2);
  const [data,setData]=useState<any>(null),[research,setResearch]=useState<any>(null),[list,setList]=useState<any[]>([]),[runs,setRuns]=useState<any[]>([]);
  const [error,setError]=useState(''),[busy,setBusy]=useState(''),[notice,setNotice]=useState(''),[tick,setTick]=useState(0);
  const [view,setView]=useState<any>(null);
@@ -77,6 +74,13 @@ function App(){
   return()=>{active=false};
  },[symbol,h,tick]);
  function select(t:string){setError('');setNotice('');setSymbol(t);}
+ function updateProfile(profile:Profile){setProfiles(items=>items.map(item=>item.id===profile.id?profile:item));}
+ function addProfile(){
+  const profile=newProfile(nextProfile.current++);
+  setProfiles(items=>[...items,profile]);
+  return profile.id;
+ }
+ function removeProfile(id:number){setProfiles(items=>items.length>1?items.filter(item=>item.id!==id):items);}
  async function action(kind:'sync'|'backtest'){
   setError('');setNotice('');setBusy(kind);
   try{
@@ -117,7 +121,7 @@ function App(){
    {page===0?<div className="hero"><div><div className="eyebrow"><Globe2 size={15}/> {m.market} <span> / </span> {m.currency} <span> / </span> {symbol}</div><h1>{m.name}<span>{symbol}</span></h1><p>{last?'日线截至 '+last[0]+' · 收盘后数据':'先同步或导入日线，再开始研究。'}</p></div><div className="actions">{buttons}</div></div>:
     <div className="hero"><div><div className="eyebrow"><CircleDot size={14}/> {m.name} <span> / </span> {symbol}</div><h1>{pages[page][0]}</h1><p>{['','按来源追查公告，不把标题自动当成交易信号。','只比较模型没提前见过的交易结果。','看模型为什么被纳入、停用或退回基准。','离线数据、导入和本机服务。'][page]}</p></div><div className="actions">{page===2||page===3?buttons:null}</div></div>}
    {(notice||error)&&<div role={error?'alert':'status'} className={'toast '+(error?'bad':'')}>{error||notice}<button aria-label="关闭提示" onClick={()=>{setError('');setNotice('')}}>×</button></div>}
-   {current?.stale&&<div className="toast bad">日线已更新，下方仍是之前的快照。请重新运行回测。</div>}
+   {current?.stale&&(page===0||page===2||page===3)&&<div className="toast bad">数据或模型版本已更新。当前展示旧快照，可重新运行回测。</div>}
    {page===0&&<>
     <div className="strip"><div className="label"><span className="dot violet"/> 预测视图 <span className="muted"> / 研究参考</span></div>{horizon()}</div>
     <div className="kpis">
@@ -135,8 +139,12 @@ function App(){
     </div>
     <div className="note"><ShieldCheck size={16}/><span>{s?'依据 '+s.as_of+' 收盘快照。'+current.label+'。':'研究结果不是实时预测或买卖建议。尚未运行的模型不显示分数。'}</span></div>
    </>}
-   {page===1&&<><section className="panel stand"><div className="panelTop"><div><h2>公开来源</h2><small>来源导航 · 不伪造资讯、发布时间或影响方向</small></div><Radio size={19}/></div>
-    {[['公司公告与财报',d?.config?.news||(symbol==='BILI'?'https://ir.bilibili.com/financial-information/quarterly-results':'https://www.sse.com.cn/assortment/stock/list/info/announcement/index.shtml?productId=600487'),symbol==='BILI'?'Bilibili 投资者关系':'上海证券交易所'],['披露索引',symbol==='BILI'?'https://www.sec.gov/edgar/browse/?CIK=1723690':'https://www.cninfo.com.cn/',symbol==='BILI'?'SEC EDGAR':'巨潮资讯'],['政策与宏观',symbol==='BILI'?'https://www.federalreserve.gov/newsevents.htm':'https://sousuo.www.gov.cn/zcwjk/',symbol==='BILI'?'美联储':'国务院政策文件库']].map(([name,url,source])=><a key={name} className="sourceRow" href={url} target="_blank" rel="noreferrer"><Radio size={17}/><b>{name}</b><span>{source}</span><ArrowUpRight size={16}/></a>)}</section><div className="note"><ShieldCheck size={16}/> 新闻采集、财报提取和事件评分本轮未接入；它们没有参与回测。</div></>}
+   {page===1&&<>
+    <MarketIntel key={symbol} symbol={symbol} profiles={profiles} openSettings={()=>setPage(4)}/>
+    <section className="panel stand"><div className="panelTop"><div><h2>公开来源入口</h2></div><Radio size={19}/></div>
+     {[['公司公告与财报',d?.config?.news||(symbol==='BILI'?'https://ir.bilibili.com/financial-information/quarterly-results':'https://www.sse.com.cn/assortment/stock/list/info/announcement/index.shtml?productId=600487'),symbol==='BILI'?'Bilibili 投资者关系':'上海证券交易所'],['披露索引',symbol==='BILI'?'https://www.sec.gov/edgar/browse/?CIK=1723690':'https://www.cninfo.com.cn/',symbol==='BILI'?'SEC EDGAR':'巨潮资讯'],['政策与宏观',symbol==='BILI'?'https://www.federalreserve.gov/newsevents.htm':'https://sousuo.www.gov.cn/zcwjk/',symbol==='BILI'?'美联储':'国务院政策文件库']].map(([name,url,source])=><a key={name} className="sourceRow" href={url} target="_blank" rel="noreferrer"><Radio size={17}/><b>{name}</b><span>{source}</span><ArrowUpRight size={16}/></a>)}
+    </section>
+   </>}
    {page===2&&<><div className="strip"><div className="label"><span className="dot violet"/> 样本外回测 {view&&<span className="tag">旧快照 {sh(view.run_id)}</span>}</div>{horizon()}</div>
     <div className="kpis">
      <Kpi label="留出样本" val={num(f?.n)} foot={current?.windows?.test?.slice(0,2).join(' 至 ')||'按时间划分'} icon={Database}/>
@@ -145,7 +153,7 @@ function App(){
      <Kpi label="区间实际覆盖" val={pct(f?.interval_coverage,1)} foot="名义 80% · 以实测为准" icon={Layers}/>
     </div>
     <section className="panel stand"><div className="panelTop"><div><h2>估计 vs. 实际</h2><small>最近 100 个留出观察 · 复权对数收益</small></div><div className="legend"><span>实际</span><span>模型</span></div></div><BackLines points={current?.points}/></section>
-    {current&&<section className="panel stand"><div className="panelTop"><div><h2>对照模型</h2><small>{current.status} · 缺失模型显示未覆盖</small></div></div><div className="tableWrap"><table><thead><tr><th>模型</th><th>观察</th><th>MAE</th><th>RMSE</th><th>方向命中</th><th>方向覆盖</th></tr></thead><tbody>{Object.entries(current.names).map(([k,v]:any)=>{const q=current.metrics[k];return <tr key={k}><td><code>{k}</code> {v}</td><td>{num(q?.n)}</td><td>{pct(q?.mae)}</td><td>{pct(q?.rmse)}</td><td>{pct(q?.direction_accuracy,1)}</td><td>{pct(q?.direction_coverage,1)}</td></tr>})}</tbody></table></div></section>}
+    {current&&<section className="panel stand"><div className="panelTop"><div><h2>对照模型</h2><small>{current.status} · 区间宽度按复权对数收益计</small></div></div><div className="tableWrap"><table><thead><tr><th>模型</th><th>观察</th><th>MAE</th><th>RMSE</th><th>方向命中</th><th>方向覆盖</th><th>Brier</th><th>区间覆盖</th><th>平均区间宽度</th></tr></thead><tbody>{Object.entries(current.names).map(([k,v]:any)=>{const q=current.metrics[k];return <tr key={k}><td><code>{k}</code> {v}</td><td>{num(q?.n)}</td><td>{pct(q?.mae)}</td><td>{pct(q?.rmse)}</td><td>{pct(q?.direction_accuracy,1)}</td><td>{pct(q?.direction_coverage,1)}</td><td>{fixed(q?.brier,4)}</td><td>{pct(q?.interval_coverage,1)}</td><td>{pct(q?.interval_width,2)}</td></tr>})}</tbody></table></div></section>}
    </>}
    {page===3&&<><div className="strip"><div className="label"><span className="dot violet"/> 可复现研究快照</div>{horizon()}</div>
     <div className="two equal">
@@ -169,8 +177,8 @@ function App(){
      <p>UTF-8 表头：<code>date, open, high, low, close, volume, adj_close</code>。已完成的交易日、来源一致、无重复。同步行动不会覆盖旧研究记录。</p></div>
     </section>
     <section className="panel stand"><div className="panelTop"><div><h2>本机运行边界</h2><small>仅研究，不连接实盘交易账户</small></div><Settings2 size={18}/></div><div className="settingContent">
-     <dl><dt>数学计算</dt><dd>本地 CPU · 不使用 AI Key</dd><dt>研究数据</dt><dd>SQLite 快照 · 支持离线回测</dd><dt>自动采集、AI 网关</dt><dd>本轮未接入</dd><dt>后端接口</dt><dd><a href="/api/docs" target="_blank" rel="noreferrer">OpenAPI <ArrowUpRight size={12}/></a></dd></dl><p>源站失败会保留已保存的日线，或可导入自己的可信 CSV。历史模拟不代表真实成交，不校准交易策略收益。</p></div>
-    </section></div></>}
+     <dl><dt>数学计算</dt><dd>本地 CPU · 使用保存的行情</dd><dt>研究数据</dt><dd>SQLite 快照 · 支持离线回测</dd><dt>情报同步</dt><dd>在市场情报页手动同步</dd><dt>后端接口</dt><dd><a href="/api/docs" target="_blank" rel="noreferrer">OpenAPI <ArrowUpRight size={12}/></a></dd></dl><p>源站失败会保留已保存的日线，或可导入自己的可信 CSV。历史模拟不代表真实成交，不校准交易策略收益。</p></div>
+    </section></div><GatewaySettings profiles={profiles} update={updateProfile} add={addProfile} remove={removeProfile}/></>}
    <footer><span>FIP QUANT 2.0 / RESEARCH CORE</span><span>历史回放 · 不构成投资建议</span></footer>
   </div>
  </main>

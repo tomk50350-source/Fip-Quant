@@ -60,12 +60,29 @@ class CalendarAndModel(unittest.TestCase):
             r=study(s,p,p,1)
             self.assertIsNotNone(r['metrics']['M02'])
             self.assertEqual(r['metrics']['M04-F']['coverage'],1)
+            self.assertGreater(r['metrics']['M00']['interval_width'],0)
+            self.assertTrue(0<=r['metrics']['M00']['interval_coverage']<=1)
             a=r['snapshot'];self.assertEqual(len(next_sessions(CONFIG[s],a['as_of'],1)),1)
             self.assertLess(a['lo'],a['hi'])
             self.assertGreater(a['probability'],0)
             self.assertLess(a['probability'],1)
 
 class Backend(unittest.TestCase):
+    def test_gateway_validation_does_not_echo_inputs(self):
+        secret='fake-gateway-secret-for-regression-only'
+        with TestClient(app) as c:
+            cases=[
+                c.post('/api/v1/ai/test',json={'api_key':secret,'protocol':secret,'base_url':42}),
+                c.post('/api/v1/ai/models',json={'base_url':'https://example.org/v1','api_key':secret,secret:'unknown'}),
+                c.post('/api/v1/ai/analyze',content='{"api_key":"'+secret+'",',headers={'Content-Type':'application/json'}),
+            ]
+            for response in cases:
+                self.assertEqual(response.status_code,422)
+                self.assertNotIn(secret,response.text)
+                self.assertEqual(response.headers['Cache-Control'],'no-store')
+            self.assertEqual(c.post('/api/v1/ai/models',json={'api_key':secret},headers={'Origin':'https://other.example'}).status_code,403)
+            self.assertEqual(c.get('/intel').status_code,200)
+
     def test_bad_origin_and_payload(self):
         c=TestClient(app)
         self.assertEqual(c.post('/api/v1/backtests',json={'symbol':'BILI','horizon':1},headers={'Origin':'https://example.invalid'}).status_code,403)

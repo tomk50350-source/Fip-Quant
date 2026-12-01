@@ -4,13 +4,16 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Literal
+import httpx
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from .market import CONFIG, endpoint, fetch_json, parse_yahoo, parse_csv, utcnow
+from .market import CONFIG, TENCENT_KLINE, parse_csv, tencent_etf, utcnow, yahoo_market
 from .quant import study, HORIZONS, VERSION
+from .intelligence import build_router
 
 ROOT=Path(__file__).resolve().parents[1]
 DB=Path(os.environ.get('FIP_DB',ROOT/'data'/'fip.sqlite3'))
@@ -64,6 +67,11 @@ async def same_origin(request: Request, call_next):
     if request.url.path.startswith('/api/'): response.headers['Cache-Control']='no-store'
     return response
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, error: RequestValidationError):
+    # Pydantic's default response can include the original input and field names.
+    return JSONResponse({'detail': '请求格式有误，请检查必填项、长度和选项。'}, status_code=422)
+
 Symbol=Literal['BILI','600487.SH']
 class SyncInput(BaseModel):
     symbol: Symbol
@@ -84,15 +92,27 @@ def save_data(cx,symbol,role,source,basis,bars):
     cx.execute('INSERT INTO active VALUES (?,?,?) ON CONFLICT(symbol,role) DO UPDATE SET hash=excluded.hash',(symbol,role,h))
     return h
 def fetch_market(symbol):
-    c=CONFIG[symbol]; url=endpoint(c['ticker'])
-    main=parse_yahoo(fetch_json(url),c['ticker'],c)
-    bmu=endpoint(c['benchmark']); bm=None
-    try: bm=parse_yahoo(fetch_json(bmu),c['benchmark'],c)
-    except Exception: pass
+    c=CONFIG[symbol]; captured=utcnow()
+    url,main=yahoo_market(c['ticker'],c,captured)
+    bmu=None; bm=None; benchmark_error=None; bm_basis='vendor_adjusted'
+    try: bmu,bm=yahoo_market(c['benchmark'],c,captured)
+    except httpx.HTTPStatusError as err: benchmark_error=f'上游 HTTP {err.response.status_code}'
+    except (httpx.RequestError, ValueError, KeyError, TypeError, IndexError):
+        benchmark_error='连接失败或返回了无法使用的数据'
+    if bm is None and symbol=='600487.SH':
+        try:
+            bm=tencent_etf(c,captured,main[-1][0])
+            bmu=TENCENT_KLINE; bm_basis='tencent_forward_adjusted'; benchmark_error=None
+        except (httpx.RequestError, httpx.HTTPStatusError, ValueError, KeyError, TypeError, IndexError):
+            benchmark_error+='；腾讯行情基准也未能同步'
     with db() as cx:
         save_data(cx,symbol,'primary',url,'vendor_adjusted',main)
-        if bm: save_data(cx,symbol,'benchmark',bmu,'vendor_adjusted',bm)
-    return {'rows':len(main),'last_date':main[-1][0],'benchmark':len(bm or []),'message':'已保存日线，历史研究仍须单独运行'}
+        if bm: save_data(cx,symbol,'benchmark',bmu,bm_basis,bm)
+    message='已保存日线，历史研究仍须单独运行'
+    if benchmark_error:
+        message+=f'。基准同步失败（{benchmark_error}），旧基准如有则继续保留。'
+    return {'rows':len(main),'last_date':main[-1][0],'benchmark':len(bm or []),
+            'benchmark_source':bmu if bm else None,'benchmark_error':benchmark_error,'message':message}
 def run_result(symbol,horizon,primary,bm):
     run_id=digest([symbol,horizon,VERSION,primary['hash'],bm['hash'] if bm else ''])[:18]
     with db() as cx:
@@ -116,7 +136,7 @@ def worker(j,fn):
     except ValueError as e:
         with db() as cx: cx.execute("UPDATE jobs SET status='failed', finished=?, error=? WHERE id=?",(now(),str(e)[:300],j))
     except Exception as e:
-        code=getattr(e,'code',None)
+        code=e.response.status_code if isinstance(e,httpx.HTTPStatusError) else None
         reason=f'上游 HTTP {code}；旧数据保留，请稍后重试或使用可信 CSV' if code else '数据源连接、格式或计算发生错误；旧数据保留，请检查网络或使用 CSV'
         print(type(e).__name__,j,flush=True)
         with db() as cx: cx.execute("UPDATE jobs SET status='failed', finished=?, error=? WHERE id=?",(now(),reason,j))
@@ -173,13 +193,22 @@ def job(job:str):
     d=dict(r)
     if d['summary']: d['summary']=json.loads(d['summary'])
     return d
+def research_is_stale(row,primary,benchmark,result):
+    # Match the same dependency identity that run_result uses for immutable runs.
+    return bool(row is not None and (
+        primary is None or primary['hash']!=row['snapshot']
+        or (benchmark['hash'] if benchmark is not None else '')!=(row['bm'] or '')
+        or result is None or result.get('version')!=VERSION))
+
 @app.get('/api/v1/research/{symbol}/{horizon}')
 def research(symbol:Symbol,horizon:Literal[1,3,5,20] | int): 
     if horizon not in HORIZONS: raise HTTPException(422,'周期只支持 1、3、5、20')
     with db() as cx:
-        r=cx.execute('SELECT id,snapshot,result FROM runs WHERE symbol=? AND horizon=? ORDER BY rowid DESC LIMIT 1',(symbol,horizon)).fetchone()
+        r=cx.execute('SELECT id,snapshot,bm,result FROM runs WHERE symbol=? AND horizon=? ORDER BY rowid DESC LIMIT 1',(symbol,horizon)).fetchone()
         d=active(cx,symbol,'primary')
-    return {'result':json.loads(r['result']) if r else None,'stale':bool(r and (not d or d['hash']!=r['snapshot']))}
+        bm=active(cx,symbol,'benchmark')
+    result=json.loads(r['result']) if r else None
+    return {'result':result,'stale':research_is_stale(r,d,bm,result)}
 @app.get('/api/v1/experiments')
 def experiments(symbol:Symbol):
     with db() as cx:
@@ -195,7 +224,9 @@ def experiment(run_id:str):
     return json.loads(r['result'])
 if (ROOT/'dist'/'assets').is_dir():
     app.mount('/assets',StaticFiles(directory=ROOT/'dist'/'assets'),name='assets')
+@app.get('/intel',include_in_schema=False)
 @app.get('/',include_in_schema=False)
 def home():
     return FileResponse(ROOT/'dist'/'index.html',headers={'Cache-Control':'no-cache'})
 
+app.include_router(build_router(DB))

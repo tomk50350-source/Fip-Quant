@@ -1,0 +1,10 @@
+PUBLIC_LINK {"symbol": "600487.SH", "source": "eastmoney-news", "title": "未与华为就昇腾、欧拉领域开展合作 5连板牛股提示风险|盘后公告集锦", "url": "https://finance.eastmoney.com/a/202612013944325411.html", "status": 200, "type": "text/html; charset=utf-8", "pdf_header": null}
+PUBLIC_LINK {"symbol": "BILI", "source": "eastmoney-news", "title": "经纬早班车｜美股三大指数集体收涨，道指六连涨；福特汽车将于2028年停止在德国整车生产", "url": "https://finance.eastmoney.com/a/202612023944652739.html", "status": 200, "type": "text/html; charset=utf-8", "pdf_header": null}
+PUBLIC_LINK {"symbol": "BILI", "source": "eastmoney-news", "title": "美股光通信、芯片股走强，国际油价飙涨近5%，黄金跳水", "url": "https://finance.eastmoney.com/a/202612023944645971.html", "status": 200, "type": "text/html; charset=utf-8", "pdf_header": null}
+PUBLIC_LINK {"symbol": "600487.SH", "source": "eastmoney-news", "title": "国网六批次招标创纪录 电 力板块拉升", "url": "https://finance.eastmoney.com/a/202612023944598921.html", "status": 200, "type": "text/html; charset=utf-8", "pdf_header": null}
+PUBLIC_LINK {"symbol": "600487.SH", "source": "cninfo", "title": "亨通光电关于股份回购进展情况的公告", "url": "https://static.cninfo.com.cn/finalpage/2026-12-02/1225698977.PDF", "status": 200, "type": "application/pdf", "pdf_header": true}
+PUBLIC_LINK {"symbol": "600487.SH", "source": "cninfo", "title": "亨通光电关于首次实施回购公司股份的公告", "url": "https://static.cninfo.com.cn/finalpage/2026-11-25/1225685853.PDF", "status": 200, "type": "application/pdf", "pdf_header": true}
+PUBLIC_LINK {"symbol": "600487.SH", "source": "cninfo", "title": "亨通光电关于控股股东增持公司股份计划的进展公告", "url": "https://static.cninfo.com.cn/finalpage/2026-11-21/1225682103.PDF", "status": 200, "type": "application/pdf", "pdf_header": true}
+ACTIVE_BENCHMARK 600487.SH vendor_adjusted https://query1.finance.yahoo.com/v8/finance/chart/510300.SS?range=5y&interval=1d 1209 2021-12-01 2026-11-30 1000
+ACTIVE_BENCHMARK BILI vendor_adjusted https://query2.finance.yahoo.com/v8/finance/chart/QQQ?interval=1d&range=5y 1254 2021-12-02 2026-12-01 1203
+TENCENT_FALLBACK_DIRECT 1212 2021-12-01 2026-12-01 1002

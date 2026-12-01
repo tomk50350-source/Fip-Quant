@@ -8,7 +8,7 @@ from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 from .market import calendar, CONFIG, next_sessions
 
-VERSION='1.0.0-core'
+VERSION='1.0.2-pit'
 HORIZONS=(1,3,5,20)
 NAMES={'M00':'随机游走','M01':'量价 · Elastic Net','M02':'市场联动 · Ridge','M04-T':'梯度提升树','M04-F':'校准权重融合'}
 SIGNALS=[
@@ -39,7 +39,9 @@ def fit_predict(x,y,tr,indices,codes,h):
     ans={'M00':np.zeros(len(indices))}
     for key in codes:
         if key=='M00': continue
-        end=9 if key=='M01' else (12 if key=='M02' or np.isfinite(x[tr,9:]).all() and np.isfinite(x[indices,9:]).all() else 9)
+        # Select the tree's feature schema from training data only. HistGradientBoosting
+        # supports missing values at inference; later rows must not select today's schema.
+        end=9 if key=='M01' else (12 if key=='M02' or np.isfinite(x[tr,9:]).all() else 9)
         if key=='M02':
             sub=tr[np.isfinite(x[tr,9:]).all(axis=1)]
             z=np.full(len(indices),np.nan)
@@ -127,7 +129,11 @@ def _study(symbol,b,bm,h):
     p={k:np.asarray(v) for k,v in chunks.items()}
     p['M04-F']=fused(p,weights)
     lo=p['M04-F']+low*scale[test]; hi=p['M04-F']+high*scale[test]
-    metrics={k:calc_metrics(y[test],v,price[test],np.array(probs) if k=='M04-F' else np.array(bases) if k=='M00' else None,lo if k=='M04-F' else None,hi if k=='M04-F' else None) for k,v in p.items()}
+    baseline_low,baseline_high=np.quantile((y[ci]-cp['M00'])/scale[ci],[.1,.9])
+    metrics={k:calc_metrics(y[test],v,price[test]) for k,v in p.items()}
+    metrics['M04-F']=calc_metrics(y[test],p['M04-F'],price[test],np.array(probs),lo,hi)
+    metrics['M00']=calc_metrics(y[test],p['M00'],price[test],np.array(bases),
+        p['M00']+baseline_low*scale[test],p['M00']+baseline_high*scale[test])
     clean=order[-1]-order[-61]==60
     targets=next_sessions(c,b[-1][0],h)
     snapshot=None
