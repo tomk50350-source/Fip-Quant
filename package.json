@@ -1,0 +1,1 @@
+{"name":"fip-quant","version":"1.0.0","private":true,"type":"module","scripts":{"build":"vite build --config vite.config.js","dev":"python scripts/preview.py"},"dependencies":{"lightweight-charts":"5.0.9","lucide-react":"0.468.0","react":"19.2.0","react-dom":"19.2.0"},"devDependencies":{"@types/react":"19.2.2","@types/react-dom":"19.2.2","typescript":"5.9.3","vite":"7.2.2"}}
