@@ -1,0 +1,6 @@
+PREMARKET_COLLECTOR_ONLY BILI [{"source": "google-en", "route": "system_proxy", "status": "ok", "http_status": 200, "relevant": 12}, {"source": "google-zh", "route": "system_proxy", "status": "ok", "http_status": 200, "relevant": 8}, {"source": "google-policy-cn", "route": "system_proxy", "status": "ok", "http_status": 200, "relevant": 60}]
+PREMARKET_COLLECTOR_ONLY 600487.SH [{"source": "google-zh", "route": "system_proxy", "status": "failed", "http_status": 429, "relevant": null}, {"source": "google-filings", "route": "system_proxy", "status": "ok", "http_status": 200, "relevant": 1}, {"source": "google-policy-cn", "route": "system_proxy", "status": "ok", "http_status": 200, "relevant": 60}]
+NO_PREDICTION_ROWS 0
+GOV_ARCHIVE {"items": 1118, "route": "direct", "status": 200}
+ISSUER_IR {"documents": 3, "route": "system_proxy", "sha256": "36471783314a9e106bbed0f68e7c4ca9f282b143d9591b8b3e143238e00c2cc0"}
+PREMARKET_GOOGLE_CN_RECHECK {"http_status": 200, "inserted": 3, "reason": null, "received": 8, "relevant": 3, "route": "system_proxy", "status": "ok"}

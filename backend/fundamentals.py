@@ -16,6 +16,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from .intelligence import CNINFO_COMPANY, CNINFO_QUERY, Store, cninfo_form, parse_feed, parse_stamp, stamp
+from .network import outbound_client
 
 IR_INDEX = 'https://ir.bilibili.com/en/financial-information/'
 SEC_SUBMISSIONS = 'https://data.sec.gov/submissions/CIK0001723690.json'
@@ -349,7 +350,7 @@ def build_finance_router(path,find_instrument,client_factory=None):
 
     @router.post('/fundamentals/sync')
     def collect(request: FilingSync):
-        with (client_factory() if client_factory else httpx.Client(timeout=httpx.Timeout(16,connect=7),trust_env=False)) as client:
+        with (client_factory() if client_factory else outbound_client(httpx.Timeout(16,connect=7))) as client:
             return store.collect(client,request.symbol,history=request.history)
 
     return router

@@ -6,6 +6,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
+from .network import outbound_client
 
 CONFIG = {
  'BILI': dict(name='哔哩哔哩', market='NASDAQ', region='US', currency='USD', tz='America/New_York', cal='NASDAQ', ticker='BILI', benchmark='QQQ', news='https://ir.bilibili.com/financial-information/quarterly-results'),
@@ -42,7 +43,7 @@ def utcnow():
     return datetime.now(timezone.utc)
 def fetch_json(url, headers=None):
     headers=headers or {'User-Agent':'Mozilla/5.0'}
-    with httpx.stream('GET',url,headers=headers,timeout=httpx.Timeout(15,connect=7),trust_env=False) as response:
+    with outbound_client(httpx.Timeout(15,connect=7)) as client, client.stream('GET',url,headers=headers) as response:
         response.raise_for_status()
         content=bytearray()
         for chunk in response.iter_bytes():

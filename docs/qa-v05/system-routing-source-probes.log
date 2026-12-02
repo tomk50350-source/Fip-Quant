@@ -1,0 +1,9 @@
+WINDOWS_PROXY {"loopback": true, "port": 10808, "scheme": "http"}
+RSS {"fingerprint": "c68d9b3044074d406db6c4214a97ad919cde2a0c34f3807dfe834092fff91191", "items": 8, "source": "google-zh", "status": 200, "symbol": "600487.SH"}
+RSS {"fingerprint": "b4d6998c677ec4a5ce887ff0523d015edfb9b464b3c8b78cc411cdb5ac3cc4c8", "items": 6, "source": "google-filings", "status": 200, "symbol": "600487.SH"}
+RSS {"fingerprint": "f7660f54a4731efcc331aa13656df22fc83bdca4257f1076dd2c26feec7de5c0", "items": 12, "source": "google-en", "status": 200, "symbol": "BILI"}
+RSS {"fingerprint": "c589a8475c5a47b487cfdb8ef10ee960180aad08a355f4227ea37fe1c76f5fb1", "items": 9, "source": "google-zh", "status": 200, "symbol": "BILI"}
+RSS {"fingerprint": "e556ddb410888366cfb0f02056a91847ea3aba8eed106a7648db6deb5ed459fc", "items": 60, "source": "google-policy-cn", "status": 200, "symbol": "BILI"}
+RSS {"fingerprint": "b56e4c5ef5951a8332dc6aa00051a451f05e0a9cd09f1a21333d53c463bc2e15", "items": 60, "source": "google-policy-cn", "status": 200, "symbol": "600487.SH"}
+YAHOO {"bars": 1254, "host": "query2.finance.yahoo.com", "last": "2026-12-01", "route": "system_proxy", "symbol": "BILI"}
+YAHOO {"bars": 1209, "host": "query2.finance.yahoo.com", "last": "2026-12-01", "route": "system_proxy", "symbol": "600487.SH"}

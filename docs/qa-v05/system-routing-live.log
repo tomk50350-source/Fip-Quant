@@ -1,0 +1,26 @@
+RELOADED_FIP_PID 760
+START_UTC "2026-12-02T03:55:01.518252+00:00"
+HEALTH {"broker": false, "mode": "research_only", "ok": true, "version": "1.0.4-pit"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 0, "received": 19, "relevant": 19, "route": "direct", "source": "gov-cn", "status": "ok", "symbol": "600487.SH"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 0, "received": 20, "relevant": 0, "route": "direct", "source": "sina-news", "status": "ok", "symbol": "600487.SH"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 0, "received": 30, "relevant": 30, "route": "direct", "source": "cninfo", "status": "ok", "symbol": "600487.SH"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 1, "received": 10, "relevant": 10, "route": "direct", "source": "eastmoney-news", "status": "ok", "symbol": "600487.SH"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 3, "received": 8, "relevant": 3, "route": "system_proxy", "source": "google-zh", "status": "ok", "symbol": "600487.SH"}
+SYNC {"attempts": 1, "http_status": null, "reason": "Upstream timeout", "route": "system_proxy", "source": "gdelt", "status": "failed", "symbol": "600487.SH"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 1, "received": 6, "relevant": 1, "route": "system_proxy", "source": "google-filings", "status": "ok", "symbol": "600487.SH"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 60, "received": 60, "relevant": 60, "route": "system_proxy", "source": "google-policy-cn", "status": "ok", "symbol": "600487.SH"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 0, "received": 15, "relevant": 15, "route": "system_proxy", "source": "fed", "status": "ok", "symbol": "600487.SH"}
+NEWS_READBACK {"archive_schedule_enabled": true, "google_groups": 3, "symbol": "600487.SH"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 0, "received": 19, "relevant": 19, "route": "direct", "source": "gov-cn", "status": "ok", "symbol": "BILI"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 0, "received": 15, "relevant": 15, "route": "direct", "source": "nppa-cn", "status": "ok", "symbol": "BILI"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 0, "received": 9, "relevant": 9, "route": "direct", "source": "eastmoney-news", "status": "ok", "symbol": "BILI"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 12, "received": 12, "relevant": 12, "route": "system_proxy", "source": "google-en", "status": "ok", "symbol": "BILI"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 8, "received": 9, "relevant": 8, "route": "system_proxy", "source": "google-zh", "status": "ok", "symbol": "BILI"}
+SYNC {"attempts": 1, "http_status": null, "reason": "Upstream timeout", "route": "system_proxy", "source": "gdelt", "status": "failed", "symbol": "BILI"}
+SYNC {"reason": "Set FIP_SEC_CONTACT to a valid contact email first.", "route": "system_proxy", "source": "sec-edgar", "status": "skipped", "symbol": "BILI"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 0, "received": 15, "relevant": 15, "route": "system_proxy", "source": "fed", "status": "ok", "symbol": "BILI"}
+SYNC {"attempts": 1, "http_status": 200, "inserted": 60, "received": 60, "relevant": 60, "route": "system_proxy", "source": "google-policy-cn", "status": "ok", "symbol": "BILI"}
+NEWS_READBACK {"archive_schedule_enabled": true, "google_groups": 20, "symbol": "BILI"}
+STORED_GOOGLE_NEWS [["600487.SH", 3, "2026-12-02T03:55:02.440321+00:00", "2026-12-02T03:55:02.440321+00:00"], ["BILI", 20, "2026-12-02T03:55:02.325435+00:00", "2026-12-02T03:55:02.469871+00:00"]]
+PREDICTIONS 0
+END_UTC "2026-12-02T03:55:08.865245+00:00"

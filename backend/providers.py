@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from .credentials import VaultError, WindowsVault
 from .intelligence import Connection, Gateway, SYSTEM, Store, normalized_url, parse_analysis, stamp
+from .network import SystemProxyUnavailable, outbound_client
 
 Agent = Literal['intelligence', 'audit', 'research']
 Protocol = Literal['auto', 'responses', 'chat']
@@ -76,6 +77,8 @@ def safe_error(error):
         return 'Upstream HTTP ' + str(error.response.status_code)
     if isinstance(error, httpx.TimeoutException):
         return 'Upstream timeout'
+    if isinstance(error, SystemProxyUnavailable):
+        return '系统代理未启用或不可用。'
     return '上游连接、输出格式或配置不兼容。'
 
 
@@ -218,8 +221,7 @@ def build_provider_router(path, instrument_lookup, *, vault=None, client_factory
     def client(proxy, timeout):
         if client_factory:
             return client_factory(proxy, timeout)
-        return httpx.Client(proxy=proxy, timeout=httpx.Timeout(timeout, connect=min(timeout, 7)),
-                            trust_env=False, follow_redirects=False)
+        return outbound_client(httpx.Timeout(timeout, connect=min(timeout, 7)), proxy_override=proxy)
 
     def unwrap(lookup):
         try:

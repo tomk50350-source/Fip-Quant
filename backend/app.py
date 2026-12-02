@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .market import CONFIG, TENCENT_KLINE, instrument_config, normalize_symbol, parse_csv, tencent_china, tencent_etf, utcnow, yahoo_market
+from .network import outbound_client
 from .quant import study, HORIZONS, VERSION
 from .intelligence import build_router, collect_intelligence, Store
 from .providers import build_provider_router
@@ -343,7 +344,7 @@ app.include_router(build_provider_router(DB,registered_instrument))
 app.include_router(build_finance_router(DB,registered_instrument))
 def collect_premarket(symbol,config):
     def client():
-        return httpx.Client(timeout=httpx.Timeout(7,connect=4),follow_redirects=False,trust_env=False)
+        return outbound_client(httpx.Timeout(7,connect=4))
 
     return collect_intelligence(Store(DB),symbol,config,client,premarket=True)
 

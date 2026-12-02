@@ -24,6 +24,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from typing import Literal
 from .market import CONFIG
+from .network import SystemProxyUnavailable, outbound_client, outbound_route
 from .event_quality import collapse_events, stock_relevance
 from .public_feeds import GOV, GOV_ARCHIVE, NPPA, SINA, fed_policy_links, gov_archive_links, policy_links
 
@@ -421,6 +422,8 @@ class AnalyzeRequest(Connection):
 def safe_error(exc):
     if isinstance(exc,httpx.HTTPStatusError): return 'Upstream HTTP '+str(exc.response.status_code)
     if isinstance(exc,httpx.TimeoutException): return 'Upstream timeout'
+    if isinstance(exc,SystemProxyUnavailable): return 'System proxy is disabled or unavailable'
+    if isinstance(exc,httpx.ProxyError): return 'System proxy connection failed'
     return 'Invalid or unavailable upstream response'
 
 
@@ -429,10 +432,11 @@ def collect_intelligence(store,symbol,config,client_factory,*,history=False,prem
 
     def collect(entry):
         source,category,kind,url=entry
+        receipt={'source':source,'url':url,'route':outbound_route(urlsplit(url).hostname)}
         headers={'User-Agent':'FIP-Quant-Research/0.3'}
         if kind=='sec':
             if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',contact,flags=re.ASCII):
-                return {'source':source,'url':url,'status':'skipped','reason':'Set FIP_SEC_CONTACT to a valid contact email first.'}
+                return {**receipt,'status':'skipped','reason':'Set FIP_SEC_CONTACT to a valid contact email first.'}
             headers['User-Agent']='FIP Quant research '+contact
         form=None
         if kind=='cninfo':
@@ -453,15 +457,16 @@ def collect_intelligence(store,symbol,config,client_factory,*,history=False,prem
                 received=len(rows)
                 if category=='news' or (category=='filing' and kind=='rss'):
                     rows=[row for row in rows if stock_relevance(symbol,config['name'],row.title,row.summary)]
-                return {'source':source,'url':url,'status':'ok','http_status':status,'received':received,'relevant':len(rows),
+                return {**receipt,'status':'ok','http_status':status,'received':received,'relevant':len(rows),
                         'inserted':store.add(rows),'attempts':attempt}
             except Exception as exc:
                 if attempt==attempts or (not isinstance(exc,httpx.RequestError) and status not in (502,503,504)):
-                    return {'source':source,'url':url,'status':'failed','http_status':status,'reason':safe_error(exc),'attempts':attempt}
+                    return {**receipt,'status':'failed','http_status':status,'reason':safe_error(exc),'attempts':attempt}
 
     entries=sources(symbol,config)
     if premarket:
-        entries=[entry for entry in entries if entry[2] in ('eastmoney','cninfo','sec','sina','official-policy') or entry[0]=='fed']
+        entries=[entry for entry in entries if entry[2] in ('eastmoney','cninfo','sec','sina','official-policy')
+                 or entry[0]=='fed' or entry[0].startswith('google-')]
     if history:
         name,_=search_identity(symbol,config['name'])
         entries.extend(('eastmoney-news','news','eastmoney',eastmoney_news(name,page)) for page in range(2,7))
@@ -486,7 +491,7 @@ def build_router(path, client_factory=None, instrument_lookup=None):
         config=instrument_lookup(symbol) if instrument_lookup else CONFIG.get(symbol)
         if not config: raise HTTPException(404,'请先将股票添加到关注列表。')
         return config
-    def client(): return client_factory() if client_factory else httpx.Client(timeout=httpx.Timeout(15,connect=7),follow_redirects=False,trust_env=False)
+    def client(): return client_factory() if client_factory else outbound_client(httpx.Timeout(15,connect=7))
     @r.post('/api/v1/intel/sync')
     def sync(body:SyncRequest):
         return collect_intelligence(store,body.symbol,instrument(body.symbol),client,history=body.history)
