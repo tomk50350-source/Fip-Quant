@@ -1,5 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Plus} from 'lucide-react';
+import {Check, Plus} from 'lucide-react';
 import {api} from './api';
 import './watchlist.css';
 
@@ -26,22 +26,27 @@ export function Watchlist({items, selected, select, add, disabled}: {
 }) {
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    list.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    const container = list.current;
+    const item = container?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!container || !item) return;
+    if (item.offsetTop < container.scrollTop) container.scrollTop = item.offsetTop;
+    else if (item.offsetTop + item.offsetHeight > container.scrollTop + container.clientHeight)
+      container.scrollTop = item.offsetTop + item.offsetHeight - container.clientHeight;
   }, [selected]);
 
-  return <section className="watch" aria-label="关注标的">
-    <div className="section-label">关注标的 <span>{items.length}</span></div>
+  return <section className="watch" aria-label="自选股票">
+    <div className="watchHeading"><h2>自选股票</h2>
+      <button className="watchAdd" type="button" aria-label="添加股票" title="添加股票" onClick={add} disabled={disabled}>
+        <Plus size={16}/>添加
+      </button></div>
     <div className="watchItems" ref={list}>
       {items.map(item => <button className={'ticker ' + (item.symbol === selected ? 'active' : '')}
         key={item.symbol} onClick={() => select(item.symbol)} disabled={disabled} aria-pressed={item.symbol === selected}>
-        <span className={'tile ' + (item.region === 'CN' ? 't1' : '')}>{item.symbol[0]}</span>
+        <span aria-hidden="true" className={'tile ' + (item.region === 'CN' ? 't1' : '')}>{item.symbol[0]}</span>
         <span className="tickerText"><b>{item.symbol}</b><small>{item.name}</small></span>
-        <span className="tickerLast">{item.last == null ? '—' : item.last.toFixed(2)}</span>
+        {selected === item.symbol && <Check className="tickerCheck" size={15} aria-hidden="true"/>}
       </button>)}
     </div>
-    <button className="ghost watchAdd" type="button" aria-label="添加股票" onClick={add} disabled={disabled}>
-      <Plus size={15}/><span>添加股票</span>
-    </button>
   </section>;
 }
 
@@ -84,7 +89,7 @@ export function AddInstrumentDialog({onAdd, onDismiss}: {onAdd: (item: Instrumen
           placeholder={market.example} value={code} onChange={event => {setCode(event.target.value); setError('');}}/></label>
         <label>股票名称（选填）<input maxLength={80} value={name} onChange={event => setName(event.target.value)}/></label>
       </fieldset>
-      <p>填写公司名称有助于检索新闻。添加后可同步行情，或导入已有日线。</p>
+      <p>填上公司名称，系统更容易找到相关新闻。</p>
       {error && <div role="alert" className="toast bad">{error}</div>}
       <div className="actions"><button type="button" className="ghost" onClick={onDismiss} disabled={saving}>取消</button>
         <button type="submit" className="primary" disabled={saving || !code.trim()}>{saving ? '保存中' : '添加并选中'}</button></div>

@@ -1,23 +1,14 @@
-.v04Picker, .v04Route label { display: grid; gap: 5px; color: var(--sub); font-size: 12px; }
-.v04Picker { max-width: 300px; margin-bottom: 10px; }
-.v04Picker select, .v04Route :is(select,input) { min-width: 0; color: var(--head); background: #0d131d; color-scheme: dark; border: 1px solid #344158; border-radius: 7px; padding: 7px; font: inherit; }
-.v04Actions { margin-top: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.v04Divider { border-top: 1px solid var(--edge); margin-top: 12px; padding-top: 2px; }
-.v04Divider h3 { font-size: 13px; }
-.v04Route { display: grid; grid-template-columns: minmax(88px,.8fr) 1fr 1.5fr 1fr auto; align-items: end; gap: 8px; margin: 10px 0; min-width: 0; }
-.v04Route strong { font-size: 12px; align-self: center; }
-.v04Route small { grid-column: 2 / -1; color: var(--teal); }
-.v04ModelPicker { display: grid; min-width: 0; gap: 6px; }
+.v04Route { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: end; gap: 10px 16px; margin: 14px 0 24px; }
+.v04Route strong { grid-column: 1 / -1; align-self: center; font-size: 17px; }
+.v04Route label { display: grid; gap: 6px; color: var(--text); font-size: 15px; }
+.v04Route button { justify-self: start; }
+.v04Route small { grid-column: 1 / -1; color: var(--muted); }
+.v04ModelPicker { display: grid; min-width: 0; gap: 8px; }
 .v04ModelPicker label { min-width: 0; }
 .v04ModelPicker :is(select,input) { width: 100%; }
-.v04Agent, .v04Filing { border-top: 1px solid var(--edge); margin-top: 10px; padding-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
-.v04Agent summary, .v04Filing summary { cursor: pointer; padding: 3px 0; }
-.v04Filing small { color: var(--muted); }
-.v04Record { margin: 10px 0; font-size: 12px; }
-.v04Record div { display: grid; grid-template-columns: minmax(70px,.6fr) 1.4fr; gap: 7px; padding: 5px 0; }
+.v04Record { margin: 12px 0; font-size: 15px; }
+.v04Record div { display: grid; grid-template-columns: minmax(70px,.6fr) 1.4fr; gap: 10px; padding: 6px 0; }
 .v04Record dt { color: var(--muted); }
 .v04Record dd { margin: 0; overflow-wrap: anywhere; }
-.v04Text { max-height: 250px; overflow: auto; white-space: pre-wrap; font: inherit; color: var(--sub); }
-.v04Legacy { margin: 8px 0 14px; }
-.v04Legacy > summary { cursor: pointer; font-size: 12px; color: var(--sub); margin: 8px 0; }
-@media (max-width: 630px) { .v04Route { grid-template-columns: 1fr 1fr; }.v04Route strong { grid-column: 1 / -1; } }
+.v04Actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
+@media (max-width: 550px) { .v04Route { grid-template-columns: 1fr; } }

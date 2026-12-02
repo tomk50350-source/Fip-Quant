@@ -1,0 +1,35 @@
+:root {
+  color-scheme: light;
+  --background: #ffffff;
+  --secondary-bg: #f7f9fc;
+  --surface: #ffffff;
+  --text: #111111;
+  --muted: #555555;
+  --subtle: #888888;
+  --border: #e6eaf0;
+  --sky: #8ec9ff;
+  --button: #74b8f8;
+  --hover: #a7d6ff;
+  --selected: #eaf4ff;
+  --success: #32b36b;
+  --risk: #f2a65a;
+  --accent-ink: #315f80;
+  --success-ink: #266e49;
+  --risk-ink: #85501c;
+  --focus: #437aa2;
+  --card-radius: 16px;
+  --control-radius: 9px;
+  --shadow: 0 2px 8px rgb(34 63 85 / 3%);
+  --font: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  /* Shared with the research and settings controls. */
+  --head: var(--text);
+  --sub: var(--muted);
+  --edge: var(--border);
+  --teal: var(--success-ink);
+  --violet: var(--accent-ink);
+  --ink: var(--background);
+  font-family: var(--font);
+  color: var(--text);
+  background: var(--background);
+  font-synthesis: none;
+}
