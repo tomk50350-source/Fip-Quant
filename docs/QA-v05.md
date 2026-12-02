@@ -43,3 +43,7 @@ API 路径集中在 `/api/v1/predictions` 下。`GET /freeze?symbol=...&session=
 - 通过实际项目接口同步并读回 20 条 BILI、3 条亨通光电 Google 新闻。Yahoo 两股主行情、BILI IR 和美联储有成功回执。中国政府网、东方财富、国家新闻出版署和巨潮资讯直连正常。见 [运行中接口日志](qa-v05/system-routing-live.log) 和 [来源实测](qa-v05/system-routing-source-probes.log)。
 - 单独调用实际盘前采集器，两股均取得相关 Google 新闻。亨通光电首次并发复验的一个 RSS 请求返回 429，后续复验为 200。GDELT 经代理仍超时。见 [盘前采集复验](qa-v05/system-routing-premarket.log)。
 - 53 项自动化测试通过，其中新增测试覆盖目标域名分流、Windows 系统开关以及代理失败后保持境外路由。重启后两个真实预测调度均保持开启。见 [自动化日志](qa-v05/system-routing-unittest.log)。
+
+## GDELT 连接复验
+
+GDELT 官网与 DOC API 使用不同主机。实际经系统代理复验，官网返回 200，约 0.81 秒。API 主机的 HTTPS 握手约 11.61 秒，超过当时资讯采集的 7 秒连接时限。现将 GDELT 的连接时限单独调到 18 秒，读超时仍为 15 秒。项目重启后的 BILI 正式查询返回 HTTP 429，并记录一次尝试和零入库。亨通光电在原时限下已复现连接超时，本轮在收到 429 后结束后续查询。GDELT 新闻入库仍待实测通过。见 [连接和真实项目请求日志](qa-v05/gdelt-connect-live.log) 和 [54 项自动化测试](qa-v05/gdelt-unittest.log)。

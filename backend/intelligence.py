@@ -31,6 +31,7 @@ from .public_feeds import GOV, GOV_ARCHIVE, NPPA, SINA, fed_policy_links, gov_ar
 Category = Literal['news', 'filing', 'policy']
 PROMPT_VERSION = 'fip-event-1'
 MAX_BYTES = 2_000_000
+GDELT_TIMEOUT = httpx.Timeout(15,connect=18)
 CNINFO_QUERY = 'https://www.cninfo.com.cn/new/hisAnnouncement/query'
 CNINFO_COMPANY = 'https://www.cninfo.com.cn/new/disclosure/stock?stockCode=600487&orgId=gssh0600487'
 CHINA = ZoneInfo('Asia/Shanghai')
@@ -447,10 +448,11 @@ def collect_intelligence(store,symbol,config,client_factory,*,history=False,prem
             headers.update({'User-Agent':'Mozilla/5.0','Referer':'https://so.eastmoney.com/'})
         status=None
         attempts=2 if not premarket and kind in ('eastmoney','sina','official-policy') else 1
+        timeout=GDELT_TIMEOUT if kind=='gdelt' else c.timeout
         for attempt in range(1,attempts+1):
             status=None
             try:
-                with c.stream('POST' if form else 'GET',url,data=form,headers=headers,follow_redirects=False) as response:
+                with c.stream('POST' if form else 'GET',url,data=form,headers=headers,follow_redirects=False,timeout=timeout) as response:
                     status=response.status_code
                     response.raise_for_status()
                     rows=parse_feed(read_bounded(response),symbol,source,category,kind,config)

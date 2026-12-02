@@ -139,6 +139,25 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(len(called),1)
 
 class RouterTests(unittest.TestCase):
+    def test_gdelt_has_a_longer_connect_timeout_and_rate_limits_are_not_retried(self):
+        timeouts={}
+
+        def upstream(request):
+            timeouts.setdefault(request.url.host,[]).append(request.extensions['timeout'])
+            return httpx.Response(429)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app=FastAPI()
+            app.include_router(build_router(Path(tmp)/'test.sqlite',lambda: httpx.Client(
+                timeout=httpx.Timeout(15,connect=7),transport=httpx.MockTransport(upstream))))
+            with TestClient(app) as client:
+                response=client.post('/api/v1/intel/sync',json={'symbol':'BILI'})
+            self.assertEqual(response.status_code,200)
+            gdelt=next(item for item in response.json()['sources'] if item['source']=='gdelt')
+            self.assertEqual((gdelt['http_status'],gdelt['attempts']),(429,1))
+        self.assertEqual(timeouts['api.gdeltproject.org'],[dict(connect=18,read=15,write=15,pool=15)])
+        self.assertEqual(timeouts['www.gov.cn'],[dict(connect=7,read=15,write=15,pool=15)])
+
     def test_gateway_errors_are_sanitized_and_not_retried(self):
         for status in (401,429,None):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
