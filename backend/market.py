@@ -1,27 +1,120 @@
 
 import csv, io, json, math, re
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
-from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
+
+import httpx
+from .network import outbound_client
 
 CONFIG = {
  'BILI': dict(name='哔哩哔哩', market='NASDAQ', region='US', currency='USD', tz='America/New_York', cal='NASDAQ', ticker='BILI', benchmark='QQQ', news='https://ir.bilibili.com/financial-information/quarterly-results'),
  '600487.SH': dict(name='亨通光电', market='上交所', region='CN', currency='CNY', tz='Asia/Shanghai', cal='XSHG', ticker='600487.SS', benchmark='510300.SS', news='https://www.sse.com.cn/assortment/stock/list/info/announcement/index.shtml?productId=600487'),
 }
+CHINA_MARKETS = {'SH': ('上交所','SS'), 'SZ': ('深交所','SZ'), 'BJ': ('北交所','BJ')}
+
+def normalize_symbol(market,code):
+    code=code.strip().upper()
+    if market=='US':
+        if not re.fullmatch(r'[A-Z][A-Z0-9]{0,9}(?:[.\-][A-Z0-9]{1,4})?',code):
+            raise ValueError('请输入有效的美股代码，例如 MSFT 或 BRK.B。')
+        return code.replace('.','-')
+    number, _, suffix=code.partition('.')
+    valid_suffixes=('',market,CHINA_MARKETS[market][1])
+    if not re.fullmatch(r'[0-9]{6}',number) or suffix not in valid_suffixes or code.endswith('.'):
+        raise ValueError('请输入 6 位 A 股代码，后缀需与所选交易所一致。')
+    return f'{number}.{market}'
+
+def instrument_config(symbol,name=None):
+    if symbol in CONFIG:
+        return CONFIG[symbol]
+    ticker, _, suffix=symbol.partition('.')
+    if suffix in CHINA_MARKETS:
+        market, vendor_suffix=CHINA_MARKETS[suffix]
+        return dict(name=name or symbol,market=market,region='CN',currency='CNY',tz='Asia/Shanghai',
+                    cal='XSHG',ticker=f'{ticker}.{vendor_suffix}',benchmark='510300.SS',
+                    news=f'https://www.cninfo.com.cn/new/fulltextSearch?keyWord={quote(ticker)}')
+    return dict(name=name or symbol,market='美股',region='US',currency='USD',tz='America/New_York',
+                cal='NASDAQ',ticker=symbol,benchmark='QQQ',
+                news=f'https://www.sec.gov/edgar/search/#/q={quote(symbol)}')
+
 def utcnow():
     return datetime.now(timezone.utc)
-def fetch_json(url):
-    req=Request(url, headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36','Accept':'application/json'})
-    with urlopen(req, timeout=12) as f:
-        return json.loads(f.read(8_000_000))
-def endpoint(ticker):
-    return 'https://query2.finance.yahoo.com/v8/finance/chart/'+quote(ticker,safe='')+'?range=5y&interval=1d'
+def fetch_json(url, headers=None):
+    headers=headers or {'User-Agent':'Mozilla/5.0'}
+    with outbound_client(httpx.Timeout(15,connect=7)) as client, client.stream('GET',url,headers=headers) as response:
+        response.raise_for_status()
+        content=bytearray()
+        for chunk in response.iter_bytes():
+            content.extend(chunk)
+            if len(content)>8_000_000:
+                raise ValueError('上游行情响应超出大小限制')
+    return json.loads(content)
+def endpoint(ticker, host=None):
+    host=host or ('query1' if ticker=='QQQ' else 'query2')
+    query='range=5y&interval=1d'
+    if ticker=='QQQ' and host=='query2': query='interval=1d&range=5y'
+    if ticker!='QQQ' and '.' not in ticker: query='interval=1d&range=5y&events=div%2Csplits'
+    return f'https://{host}.finance.yahoo.com/v8/finance/chart/{quote(ticker,safe="")}?{query}'
+
+def yahoo_market(ticker,c,now):
+    url=endpoint(ticker)
+    try:
+        return url,parse_yahoo(fetch_json(url),ticker,c,now)
+    except httpx.HTTPStatusError as err:
+        if err.response.status_code not in (403,404,500,502,503,504): raise
+    except httpx.RequestError:
+        pass
+    alternate='query2' if ticker=='QQQ' else 'query1'
+    url=endpoint(ticker,alternate)
+    return url,parse_yahoo(fetch_json(url),ticker,c,now)
+
+TENCENT_KLINE='https://web.ifzq.gtimg.cn/appstock/app/fqkline/get'
+
+def tencent_etf_urls(as_of,ticker='sh510300'):
+    end=date.fromisoformat(as_of)
+    def years_ago(years):
+        try: return end.replace(year=end.year-years)
+        except ValueError: return end.replace(year=end.year-years,day=28)
+    day=timedelta(days=1)
+    windows=[(years_ago(5),years_ago(3)),(years_ago(3)+day,years_ago(1)),(years_ago(1)+day,end)]
+    return [f'{TENCENT_KLINE}?param={ticker},day,{start},{stop},640,{mode}'
+            for start,stop in windows for mode in ('','qfq')]
+
+def tencent_etf(c,now,as_of):
+    return tencent_china('sh510300',c,now,as_of)
+
+
+def tencent_china(ticker,c,now,as_of):
+    if not re.fullmatch(r'(sh|sz)\d{6}',ticker):
+        raise ValueError('腾讯日线标的不支持')
+
+    def read(url):
+        headers={'User-Agent':'Mozilla/5.0','Referer':'https://gu.qq.com/'}
+        result=fetch_json(url,headers)
+        if result.get('code')!=0: raise ValueError('腾讯行情基准查询失败')
+        data=result['data'][ticker]
+        return data['qfqday' if url.endswith(',qfq') else 'day']
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        parts=list(pool.map(read,tencent_etf_urls(as_of,ticker)))
+    adjusted_close={row[0]:row[2] for part in parts[1::2] for row in part}
+    cal=calendar(c)
+    rows={}
+    for part in parts[::2]:
+        for day,o,close,h,low,volume,*_ in part:
+            if day not in adjusted_close or not cal.is_session(day) or float(volume)<=0:
+                continue
+            if cal.session_close(day).to_pydatetime()+timedelta(minutes=30)<=now:
+                rows[day]=checked(day,o,h,low,close,float(volume)*100,adjusted_close[day])
+    if len(rows)<100:
+        raise ValueError('腾讯行情有效基准日线不足 100 条')
+    return [rows[day] for day in sorted(rows)]
 def calendar(c):
     import exchange_calendars as xc
     return xc.get_calendar(c['cal'], start='2017-01-01')
 def next_sessions(c, after, n):
-    from datetime import date
     try:
         cal=calendar(c)
         return [x.date().isoformat() for x in cal.sessions_in_range(date.fromisoformat(after)+timedelta(days=1),cal.last_session)[:n]]

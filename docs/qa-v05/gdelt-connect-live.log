@@ -1,0 +1,7 @@
+RELOADED_FIP_PID 34000
+PUBLIC_WEBSITE {"bytes": 46205, "elapsed": 0.81, "http_status": 200, "tls_seconds": 0.45}
+API_HOST {"bytes": 6, "elapsed": 11.81, "http_status": 200, "tls_seconds": 11.61}
+CHECK_STARTED {"ok": true, "utc": "2026-12-02T04:17:07.685260+00:00"}
+PROJECT_SYNC {"attempts": 1, "elapsed": 13.47, "http_status": 429, "reason": "Upstream HTTP 429", "route": "system_proxy", "source": "gdelt", "status": "failed", "symbol": "BILI", "url": "https://api.gdeltproject.org/api/v2/doc/doc?query=%28Bilibili+OR+%E5%93%94%E5%93%A9%E5%93%94%E5%93%A9%29&mode=ArtList&format=json&maxrecords=30&timespan=7d&sort=DateDesc"}
+SCHEDULE {"enabled": true, "symbol": "BILI"}
+RATE_LIMIT {"action": "stop_replays_after_rate_limit", "inserted": 0}

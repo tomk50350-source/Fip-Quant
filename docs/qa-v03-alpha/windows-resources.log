@@ -1,0 +1,7 @@
+
+BrowserPort       : 8790
+LocalAddress      : 127.0.0.1
+WorkingSetMiB     : 183.2
+PeakWorkingSetMiB : 183.3
+Threads           : 36
+DatabaseBytes     : 1134592

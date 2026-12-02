@@ -1,0 +1,4 @@
+# Optional Windows CPU research dependencies. The daily desktop workflow does not import these.
+lightgbm==4.7.0
+catboost==1.2.10
+arch==9.0.0

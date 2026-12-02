@@ -1,0 +1,143 @@
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+test_bad_origin_and_payload (test_core.Backend.test_bad_origin_and_payload) ... ok
+test_empty_import_async_replay_immutable (test_core.Backend.test_empty_import_async_replay_immutable) ... C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 5.964e-06, tolerance: 5.405e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 9.437e-06, tolerance: 8.254e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.034e-05, tolerance: 8.922e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.060e-05, tolerance: 9.342e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.116e-05, tolerance: 9.923e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.239e-05, tolerance: 1.071e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.303e-05, tolerance: 1.124e-05
+  model = cd_fast.enet_coordinate_descent(
+ok
+test_gateway_validation_does_not_echo_inputs (test_core.Backend.test_gateway_validation_does_not_echo_inputs) ... ok
+test_new_us_symbol_reaches_import_and_backtest (test_core.Backend.test_new_us_symbol_reaches_import_and_backtest) ... C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 5.964e-06, tolerance: 5.405e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 9.437e-06, tolerance: 8.254e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.034e-05, tolerance: 8.922e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.060e-05, tolerance: 9.342e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.116e-05, tolerance: 9.923e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.239e-05, tolerance: 1.071e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.303e-05, tolerance: 1.124e-05
+  model = cd_fast.enet_coordinate_descent(
+ok
+test_watchlist_adds_and_preserves_examples (test_core.Backend.test_watchlist_adds_and_preserves_examples) ... ok
+test_both_markets_reference_contract (test_core.CalendarAndModel.test_both_markets_reference_contract) ... C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 5.964e-06, tolerance: 5.405e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 9.437e-06, tolerance: 8.254e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.034e-05, tolerance: 8.922e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.060e-05, tolerance: 9.342e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.116e-05, tolerance: 9.923e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.239e-05, tolerance: 1.071e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.303e-05, tolerance: 1.124e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 5.964e-06, tolerance: 5.405e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 9.437e-06, tolerance: 8.254e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.034e-05, tolerance: 8.922e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.060e-05, tolerance: 9.342e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.116e-05, tolerance: 9.923e-06
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.239e-05, tolerance: 1.071e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.303e-05, tolerance: 1.124e-05
+  model = cd_fast.enet_coordinate_descent(
+ok
+test_duplicate_and_weekend_rejection (test_core.CalendarAndModel.test_duplicate_and_weekend_rejection) ... ok
+test_insufficient_samples (test_core.CalendarAndModel.test_insufficient_samples) ... ok
+test_market_dates (test_core.CalendarAndModel.test_market_dates) ... ok
+test_multi_day_limits_and_gap_guard (test_core.CalendarAndModel.test_multi_day_limits_and_gap_guard) ... C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 1.751e-04, tolerance: 6.894e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 2.655e-04, tolerance: 1.071e-04
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 2.916e-04, tolerance: 1.178e-04
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 3.066e-04, tolerance: 1.206e-04
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 3.180e-04, tolerance: 1.271e-04
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 3.469e-04, tolerance: 1.410e-04
+  model = cd_fast.enet_coordinate_descent(
+ok
+test_no_peeking_from_first_held_block (test_core.CalendarAndModel.test_no_peeking_from_first_held_block) ... C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 4.293e-05, tolerance: 3.731e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 6.556e-05, tolerance: 5.748e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 7.154e-05, tolerance: 6.231e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 7.463e-05, tolerance: 6.486e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 7.824e-05, tolerance: 6.890e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 8.546e-05, tolerance: 7.487e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 9.064e-05, tolerance: 7.839e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 4.293e-05, tolerance: 3.731e-05
+  model = cd_fast.enet_coordinate_descent(
+C:\股票预测项目\Fip-Quant\.venv\Lib\site-packages\sklearn\linear_model\_coordinate_descent.py:716: ConvergenceWarning: Objective did not converge. You might want to increase the number of iterations, check the scale of the features or consider increasing regularisation. Duality gap: 6.556e-05, tolerance: 5.748e-05
+  model = cd_fast.enet_coordinate_descent(
+ok
+test_ohlc_reject (test_core.CalendarAndModel.test_ohlc_reject) ... ok
+test_model_discovery_and_auto_fallback (test_intelligence.GatewayTests.test_model_discovery_and_auto_fallback) ... ok
+test_no_redirect (test_intelligence.GatewayTests.test_no_redirect) ... ok
+test_responses_and_no_auth_retry (test_intelligence.GatewayTests.test_responses_and_no_auth_retry) ... ok
+test_url_security_and_suffix (test_intelligence.GatewayTests.test_url_security_and_suffix) ... ok
+test_added_stock_news_uses_its_own_identity (test_intelligence.ParserTests.test_added_stock_news_uses_its_own_identity) ... ok
+test_both_markets_have_free_sources (test_intelligence.ParserTests.test_both_markets_have_free_sources) ... ok
+test_cninfo_has_date_only_and_validates_issuer_link (test_intelligence.ParserTests.test_cninfo_has_date_only_and_validates_issuer_link) ... ok
+test_eastmoney_unwrap_filter_and_timezone (test_intelligence.ParserTests.test_eastmoney_unwrap_filter_and_timezone) ... ok
+test_gdelt_seen_is_not_publication (test_intelligence.ParserTests.test_gdelt_seen_is_not_publication) ... ok
+test_rss_and_xml_rejection (test_intelligence.ParserTests.test_rss_and_xml_rejection) ... ok
+test_sec_identifier_and_acceptance (test_intelligence.ParserTests.test_sec_identifier_and_acceptance) ... ok
+test_unverified_evidence_and_schema (test_intelligence.ParserTests.test_unverified_evidence_and_schema) ... ok
+test_gateway_errors_are_sanitized_and_not_retried (test_intelligence.RouterTests.test_gateway_errors_are_sanitized_and_not_retried) ... ok
+test_http_sync_discover_analyze_cache (test_intelligence.RouterTests.test_http_sync_discover_analyze_cache) ... ok
+test_category_and_unknown_time (test_intelligence.StoreTests.test_category_and_unknown_time) ... ok
+test_idempotence_revision_and_immutability (test_intelligence.StoreTests.test_idempotence_revision_and_immutability) ... ok
+test_market_isolation (test_intelligence.StoreTests.test_market_isolation) ... ok
+test_missing_and_late_analysis (test_intelligence.StoreTests.test_missing_and_late_analysis) ... ok
+test_no_future_capture_or_publication (test_intelligence.StoreTests.test_no_future_capture_or_publication) ... ok
+test_research_staleness (test_point_in_time.DependencyRegression.test_research_staleness) ... ok
+test_missing_training_benchmark (test_point_in_time.PointInTimeRegression.test_missing_training_benchmark) ... ok
+test_tree_does_not_use_later_availability (test_point_in_time.PointInTimeRegression.test_tree_does_not_use_later_availability) ... ok
+test_predate_records_and_postclose_outcome_are_append_only (test_v04.ArchiveTests.test_predate_records_and_postclose_outcome_are_append_only) ... ok
+test_benchmark_return_stops_at_calendar_gap (test_v04.DecisionTests.test_benchmark_return_stops_at_calendar_gap) ... ok
+test_garch_forecast_ignores_returns_after_each_anchor (test_v04.DecisionTests.test_garch_forecast_ignores_returns_after_each_anchor) ... ok
+test_price_retires_and_probability_gates_separately (test_v04.DecisionTests.test_price_retires_and_probability_gates_separately) ... ok
+test_native_vault_reopens_under_same_scope (test_v04.ProviderTests.test_native_vault_reopens_under_same_scope) ... ok
+test_three_agents_use_distinct_saved_gateways (test_v04.ProviderTests.test_three_agents_use_distinct_saved_gateways) ... ok
+test_bili_reports_rmb_and_negative_income (test_v04.SourceTests.test_bili_reports_rmb_and_negative_income) ... ok
+test_cn_first_quarter_does_not_treat_percentage_as_cny (test_v04.SourceTests.test_cn_first_quarter_does_not_treat_percentage_as_cny) ... ok
+test_cutoff_blocks_late_duplicate_and_late_ai (test_v04.SourceTests.test_cutoff_blocks_late_duplicate_and_late_ai) ... ok
+test_sec_facts_match_accession_form_unit_and_period (test_v04.SourceTests.test_sec_facts_match_accession_form_unit_and_period) ... ok
+test_freeze_retry_pins_data_falls_back_and_never_backfills (test_v05.ArchiveRegressions.test_freeze_retry_pins_data_falls_back_and_never_backfills) ... ok
+test_release_qualification_rollback_and_historical_reconstruction_exclusion (test_v05.ArchiveRegressions.test_release_qualification_rollback_and_historical_reconstruction_exclusion) ... ok
+test_released_candidate_rechecks_live_gate_and_inherits_baseline_components (test_v05.ArchiveRegressions.test_released_candidate_rechecks_live_gate_and_inherits_baseline_components) ... ok
+test_dated_official_reconstruction_waits_until_next_local_day (test_v05.ResearchRegressions.test_dated_official_reconstruction_waits_until_next_local_day) ... ok
+test_latest_after_1200_and_overnight_visibility (test_v05.ResearchRegressions.test_latest_after_1200_and_overnight_visibility) ... ok
+test_market_models_ignore_appended_intelligence_columns (test_v05.ResearchRegressions.test_market_models_ignore_appended_intelligence_columns) ... ok
+
+----------------------------------------------------------------------
+Ran 50 tests in 40.239s
+
+OK
