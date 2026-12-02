@@ -24,7 +24,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from typing import Literal
 from .market import CONFIG
-from .network import SystemProxyUnavailable, outbound_client, outbound_route
+from .network import SystemProxyUnavailable, outbound_client, configured_route
 from .event_quality import collapse_events, stock_relevance
 from .public_feeds import GOV, GOV_ARCHIVE, NPPA, SINA, fed_policy_links, gov_archive_links, policy_links
 
@@ -101,6 +101,7 @@ class Connection(BaseModel):
     api_key: SecretStr = Field(min_length=1, max_length=4096)
     protocol: Literal['auto', 'responses', 'chat'] = 'auto'
     model: str = Field(default='', max_length=250)
+    consent: bool = False
 
 
 def google(query, lang):
@@ -289,6 +290,8 @@ class Store:
             CREATE INDEX IF NOT EXISTS intel_analysis_lookup ON intel_analyses(event_id,created_at);
             CREATE TABLE IF NOT EXISTS intel_sync_log(
                 id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, collected_at TEXT NOT NULL, result TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS intel_source_backoff(
+                source TEXT PRIMARY KEY, retry_at TEXT NOT NULL, failures INTEGER NOT NULL);
             CREATE TRIGGER IF NOT EXISTS intel_event_no_update BEFORE UPDATE ON intel_events BEGIN SELECT RAISE(ABORT,'immutable event'); END;
             CREATE TRIGGER IF NOT EXISTS intel_event_no_delete BEFORE DELETE ON intel_events BEGIN SELECT RAISE(ABORT,'immutable event'); END;
             CREATE TRIGGER IF NOT EXISTS intel_analysis_no_update BEFORE UPDATE ON intel_analyses BEGIN SELECT RAISE(ABORT,'immutable analysis'); END;
@@ -311,6 +314,33 @@ class Store:
                 logical=digest([p['symbol'],p['source'],p['url']]); eid=digest(p)
                 n+=c.execute('INSERT OR IGNORE INTO intel_events VALUES(?,?,?,?,?,?)',(eid,logical,p['symbol'],captured,p['published_at'],json.dumps(p,ensure_ascii=False))).rowcount
         return n
+
+    def reserve_source(self,source,at=None):
+        at=at or datetime.now(timezone.utc)
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT retry_at,failures FROM intel_source_backoff WHERE source=?',(source,)).fetchone()
+            if row and row['retry_at']>stamp(at):
+                return row['retry_at']
+            db.execute('INSERT INTO intel_source_backoff VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET retry_at=excluded.retry_at',
+                       (source,stamp(at+timedelta(seconds=45)),row['failures'] if row else 0))
+        return None
+
+    def finish_source(self,source,status,retry_after=None,at=None):
+        at=at or datetime.now(timezone.utc)
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT failures FROM intel_source_backoff WHERE source=?',(source,)).fetchone()
+            failures=min(row['failures']+1,8) if status==429 else 0
+            retry=at+timedelta(seconds=min(3600,60*2**(failures-1)) if failures else 5)
+            if status==429 and retry_after:
+                if re.fullmatch(r'\d{1,8}',retry_after):
+                    retry=max(retry,at+timedelta(seconds=int(retry_after)))
+                elif parsed:=parse_stamp(retry_after):
+                    retry=max(retry,datetime.fromisoformat(parsed))
+            value=stamp(retry)
+            db.execute('UPDATE intel_source_backoff SET retry_at=?,failures=? WHERE source=?',(value,failures,source))
+        return value
     def events(self,symbol,cutoff,limit=100,category=None,*,dated_only=False):
         cutoff=parse_stamp(cutoff)
         if cutoff is None: raise ValueError('Invalid cutoff; timezone required')
@@ -433,7 +463,7 @@ def collect_intelligence(store,symbol,config,client_factory,*,history=False,prem
 
     def collect(entry):
         source,category,kind,url=entry
-        receipt={'source':source,'url':url,'route':outbound_route(urlsplit(url).hostname)}
+        receipt={'source':source,'category':category,'url':url,'route':configured_route(urlsplit(url).hostname)}
         headers={'User-Agent':'FIP-Quant-Research/0.3'}
         if kind=='sec':
             if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',contact,flags=re.ASCII):
@@ -449,20 +479,27 @@ def collect_intelligence(store,symbol,config,client_factory,*,history=False,prem
         status=None
         attempts=2 if not premarket and kind in ('eastmoney','sina','official-policy') else 1
         timeout=GDELT_TIMEOUT if kind=='gdelt' else c.timeout
+        if kind=='gdelt' and (retry_at:=store.reserve_source(source)):
+            return {**receipt,'status':'skipped','reason':'Upstream rate backoff','retry_at':retry_at,'attempts':0}
         for attempt in range(1,attempts+1):
             status=None
+            retry_after=None
             try:
                 with c.stream('POST' if form else 'GET',url,data=form,headers=headers,follow_redirects=False,timeout=timeout) as response:
                     status=response.status_code
+                    retry_after=response.headers.get('Retry-After')
                     response.raise_for_status()
                     rows=parse_feed(read_bounded(response),symbol,source,category,kind,config)
                 received=len(rows)
                 if category=='news' or (category=='filing' and kind=='rss'):
                     rows=[row for row in rows if stock_relevance(symbol,config['name'],row.title,row.summary)]
+                inserted=store.add(rows)
+                if kind=='gdelt': store.finish_source(source,status)
                 return {**receipt,'status':'ok','http_status':status,'received':received,'relevant':len(rows),
-                        'inserted':store.add(rows),'attempts':attempt}
+                        'inserted':inserted,'attempts':attempt}
             except Exception as exc:
                 if attempt==attempts or (not isinstance(exc,httpx.RequestError) and status not in (502,503,504)):
+                    if kind=='gdelt': receipt['retry_at']=store.finish_source(source,status,retry_after)
                     return {**receipt,'status':'failed','http_status':status,'reason':safe_error(exc),'attempts':attempt}
 
     entries=sources(symbol,config)
@@ -514,12 +551,14 @@ def build_router(path, client_factory=None, instrument_lookup=None):
         except Exception as exc: raise HTTPException(502,safe_error(exc)) from None
     @r.post('/api/v1/ai/test')
     def test(body:Connection):
+        if not body.consent: raise HTTPException(422,'请先确认可能产生的 API 费用。')
         try:
             with client() as c: protocol,output,usage=Gateway(body,c).call('Reply with OK only.','Connectivity test.',output_limit=128)
             return {'protocol':protocol,'text_returned':bool(output),'exact_ok':output.upper()=='OK','usage':usage}
         except Exception as exc: raise HTTPException(502,safe_error(exc)) from None
     @r.post('/api/v1/ai/analyze')
     def analyze(body:AnalyzeRequest):
+        if not body.consent: raise HTTPException(422,'请先确认可能产生的 API 费用。')
         try: e=store.get(body.event_id)
         except KeyError: raise HTTPException(404,'Unknown event') from None
         if e['published_at'] and e['published_at']>stamp(): raise HTTPException(409,'Event not yet available')

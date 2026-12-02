@@ -114,7 +114,7 @@ export function MarketIntel({symbol, profiles, openSettings}: {symbol: string; p
     setAnalysisError(null);
     setAnalyzing(id);
     try {
-      const result = await api('/ai/analyze', {...connection(profile), event_id: id});
+      const result = await api('/ai/analyze', {...connection(profile), event_id: id, consent});
       setAnalyses(previous => ({...previous, [id]: result}));
     } catch (error) {
       setAnalysisError({id, message: errorMessage(error)});

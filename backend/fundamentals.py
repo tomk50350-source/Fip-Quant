@@ -240,8 +240,8 @@ class FilingStore:
                                 (identifier,symbol,source,url,stamp(),published,json.dumps(payload,ensure_ascii=False))).rowcount
         return {'id':identifier,'period':period,'url':url,'metrics':len(metrics),'inserted':bool(inserted),'sha256':code}
 
-    def collect(self,client,symbol,*,history=False):
-        limit=20 if history else 3
+    def collect(self,client,symbol,*,history=False,premarket=False):
+        limit=1 if premarket else 20 if history else 3
         report=[]
 
         def attempt(source,url,action):
@@ -267,7 +267,7 @@ class FilingStore:
             for url in docs:
                 attempt('bilibili-ir',url,lambda: [pdf('bilibili-ir',url,parse_bili)])
             contact=os.getenv('FIP_SEC_CONTACT','').strip()
-            if re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',contact,flags=re.ASCII):
+            if not premarket and re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',contact,flags=re.ASCII):
                 headers={'User-Agent':'FIP Quant Research '+contact}
                 issuer={}
                 def sec_index():
@@ -291,7 +291,7 @@ class FilingStore:
                 if issuer:
                     attempt('sec-edgar',SEC_FACTS,sec)
                     attempt('sec-edgar-exhibit',SEC_SUBMISSIONS,editions)
-            else:
+            elif not premarket:
                 report.append({'source':'sec-edgar','status':'skipped','reason':'FIP_SEC_CONTACT is not configured'})
         else:
             latest=[]

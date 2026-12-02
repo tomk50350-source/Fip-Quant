@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 from .event_quality import collapse_events
+from .forward_eval import ALIGNMENT
 from .intelligence import parse_stamp, stamp
 from .market import calendar, instrument_config
 
@@ -101,13 +102,16 @@ def point_in_time_features(symbol,bars,filings,events,reviewed,include_ai,last_c
     return matrix
 
 
-def load_research(connection,symbol,bars,mode,*,as_of=None,peer_fingerprints=None):
+def load_research(connection,symbol,bars,mode,*,as_of=None,peer_fingerprints=None,aligned=False,latest_observed=True):
     now=stamp(as_of)
     peer_rows=[]; inputs={}
     for stock in POOLS[instrument_config(symbol)['region']]:
         if peer_fingerprints is None:
-            row=connection.execute('''SELECT d.* FROM dataset d JOIN active a USING(symbol,role,hash)
-                                  WHERE symbol=? AND role='peer' ''',(stock,)).fetchone()
+            if aligned and as_of:
+                row=connection.execute("SELECT * FROM dataset WHERE symbol=? AND role='peer' AND julianday(captured)<=julianday(?) ORDER BY captured DESC,hash LIMIT 1",(stock,now)).fetchone()
+            else:
+                row=connection.execute('''SELECT d.* FROM dataset d JOIN active a USING(symbol,role,hash)
+                                      WHERE symbol=? AND role='peer' ''',(stock,)).fetchone()
         else:
             row=connection.execute("SELECT * FROM dataset WHERE symbol=? AND role='peer' AND hash=?",
                                    (stock,peer_fingerprints.get(stock))).fetchone()
@@ -157,12 +161,31 @@ def load_research(connection,symbol,bars,mode,*,as_of=None,peer_fingerprints=Non
                 continue
             score={'positive':1,'negative':-1,'neutral':0}[analysis['direction']]*analysis['magnitude']
             reviewed.append(dict(id=record['id'],event_id=record['event_id'],available_at=max(record['audited'],record['inferred']),score=score))
-    matrix=point_in_time_features(symbol,bars,filings,events,reviewed,mode=='verified-ai',as_of)
+    if aligned:
+        matrix=np.full((len(bars),len(FEATURES)),np.nan)
+        if as_of and latest_observed:
+            matrix[-1]=point_in_time_features(symbol,bars[-1:],filings,events,reviewed,mode=='verified-ai',as_of)[0]
+    else:
+        matrix=point_in_time_features(symbol,bars,filings,events,reviewed,mode=='verified-ai',as_of)
     material={'mode':mode,'basis':'official_reconstruction' if mode=='reconstructed' else 'strict_observed',
               'peers':inputs,'filings':[x['id'] for x in filings],
               'events':[row['id'] for row in events],'reviews':[x['id'] for x in reviewed]}
     if as_of:
         material['freeze_at']=now
+    if aligned:
+        rows={bar[0]:index for index,bar in enumerate(bars)}
+        manifest=[]
+        candidates=connection.execute("""SELECT issued_session,frozen_at,payload FROM prediction_freezes
+            WHERE symbol=? AND frozen_at<=? AND json_extract(payload,'$.alignment')=? ORDER BY issued_session""",(symbol,now,ALIGNMENT))
+        for previous in candidates:
+            freeze=json.loads(previous['payload'])
+            index=rows.get(freeze['anchor'])
+            if index is None or (as_of and index==len(bars)-1):
+                continue
+            row=freeze['inputs'][mode]['latest']
+            matrix[index]=[row[key] if row[key] is not None else np.nan for key in FEATURES]
+            manifest.append([previous['issued_session'],previous['frozen_at'],freeze['inputs'][mode]['fingerprint']])
+        material.update(alignment=ALIGNMENT,prior_freezes=manifest,latest_observed=latest_observed)
     fingerprint=hashlib.sha256(json.dumps(material,sort_keys=True).encode()).hexdigest()
     return {'matrix':matrix,'peer_rows':peer_rows,'manifest':material,'fingerprint':fingerprint,
             'coverage':{key:int(np.isfinite(matrix[:,i]).sum()) for i,key in enumerate(FEATURES)}}

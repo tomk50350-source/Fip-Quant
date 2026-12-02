@@ -14,6 +14,7 @@ const fields: Record<string, string> = {
 const labels: Record<string, string> = {positive:'偏正面', negative:'偏负面', neutral:'中性', uncertain:'不确定',
   supported:'给定摘录支持', contradicted:'给定摘录不支持', unverified:'证据不足',
   outside_window:'当前在盘前窗口之外，若无到期记录则跳过', already_recorded:'本次预测已保存',
+  waiting_for_freeze:'已进入采集窗口，等待盘前冻结',
   completed:'已完成', waiting_for_data_or_cutoff:'等待可用日线，或已超过盘前截止时间'};
 type Role = keyof typeof roles;
 type Protocol = keyof typeof protocolLabels;
@@ -36,16 +37,18 @@ function renderRecord(record: any) {
   return Object.entries(record).map(([key,value]) => <div key={key}><dt>{fields[key]??key}</dt><dd>{labels[String(value)]??String(value)}</dd></div>);
 }
 
-export function PersistentGatewaySettings() {
+export function PersistentGatewaySettings({symbol}:{symbol:string}) {
   const [providers,setProviders]=useState<Provider[]>([]);
   const [routes,setRoutes]=useState<Route[]>([]);
   const [selected,setSelected]=useState('');
   const [supported,setSupported]=useState<boolean|null>(null);
   const [error,setError]=useState('');
+  const [importing,setImporting]=useState(false);
   useEffect(() => {
     let active=true;
     Promise.all([api('/providers'),api('/agents/routes')]).then(([profiles,saved])=>{
-      if(active){setProviders(profiles.items);setSupported(profiles.windows_vault);setRoutes(saved);}
+      if(active){setProviders(profiles.items);setSupported(profiles.windows_vault);setRoutes(saved);
+        setSelected(previous=>previous||(profiles.items[0]?.id??''));}
     }).catch(err=>{if(active)setError(errorMessage(err));});
     return ()=>{active=false;};
   },[]);
@@ -53,12 +56,19 @@ export function PersistentGatewaySettings() {
     setProviders(items=>items.some(p=>p.id===item.id)?items.map(p=>p.id===item.id?item:p):[...items,item]);
     setSelected(item.id);
   }
+  async function importLocal() {
+    setImporting(true);setError('');
+    try {saved(await api('/providers/import-local',{}));}
+    catch(err) {setError(errorMessage(err));}
+    finally {setImporting(false);}
+  }
   return <section className="panel stand">
     <div className="panelTop"><div><h2>服务商与 Agent 路由</h2><small>Windows 凭据管理器保存 API Key 及代理配置</small></div></div>
     <div className="settingContent">
       {error&&<p role="alert">{error}</p>}
       {supported===false&&<p role="status">当前系统无法使用 Windows 凭据管理器，可使用下方临时连接。</p>}
       {supported&&<>
+        <button className="ghost" disabled={importing} onClick={importLocal}>{importing?'导入中':'导入本地 .env.local'}</button>
         <label className="v04Picker">服务商配置<select value={selected} onChange={e=>setSelected(e.target.value)}><option value="">新增服务商</option>
           {providers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <ProviderForm key={selected} item={providers.find(p=>p.id===selected)} saved={saved}/>
@@ -66,8 +76,79 @@ export function PersistentGatewaySettings() {
           {providers.length?roleValues().map(role=><RouteForm key={role} role={role} providers={providers} saved={routes.find(r=>r.agent===role)}/>):<p>保存服务商后可分别指定三个 Agent。</p>}
         </div>
       </>}
+      <AutomationAndNetwork key={symbol} symbol={symbol}/>
     </div>
   </section>;
+}
+
+function AutomationAndNetwork({symbol}:{symbol:string}) {
+  const [authority,setAuthority]=useState<any>(null);
+  const [mode,setMode]=useState('system');
+  const [proxyConfigured,setProxyConfigured]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  useEffect(()=>{
+    let active=true;
+    Promise.all([api('/agents/automation'),api('/network')]).then(([a,n])=>{
+      if(active){setAuthority(a);setMode(n.mode);setProxyConfigured(n.custom_configured);}
+    }).catch(err=>{if(active)setNotice(errorMessage(err));});
+    return()=>{active=false;};
+  },[]);
+  async function grant(event:React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();const form=event.currentTarget;const fields=new FormData(form);
+    const rate=(key:string)=>Math.round(Number(fields.get(key))*1e6);
+    setBusy(true);setNotice('');
+    try {
+      const next=await api('/agents/automation',{confirmed:fields.get('confirm')==='on',
+        symbols:String(fields.get('symbols')).split(/[,，]/).map(s=>s.trim().toUpperCase()).filter(Boolean),
+        daily_tokens:Number(fields.get('tokens')),daily_microusd:rate('budget'),max_events:1,
+        prices:{intelligence:{input:rate('intel_in'),output:rate('intel_out')},audit:{input:rate('audit_in'),output:rate('audit_out')}}});
+      setAuthority(next);const checkbox=form.elements.namedItem('confirm') as HTMLInputElement;checkbox.checked=false;
+    } catch(err) {setNotice(errorMessage(err));} finally {setBusy(false);}
+  }
+  async function transition(action:'pause'|'resume'|'revoke') {
+    setBusy(true);setNotice('');
+    try {setAuthority(await api('/agents/automation/'+action,{}));}
+    catch(err) {setNotice(errorMessage(err));} finally {setBusy(false);}
+  }
+  async function network(event:React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();const form=event.currentTarget;const proxy=new FormData(form).get('proxy');
+    setBusy(true);setNotice('');
+    try {const next=await api('/network',{mode,proxy:proxy||null});setMode(next.mode);setProxyConfigured(next.custom_configured);
+      const secret=form.elements.namedItem('proxy') as HTMLInputElement|null;if(secret) secret.value='';setNotice('网络设置已保存。');}
+    catch(err) {setNotice(errorMessage(err));} finally {setBusy(false);}
+  }
+  const state=authority?.state;
+  return <details className="v04Divider"><summary>自动 AI 授权与网络</summary>
+    <p>自动 AI 默认关闭。启用后，每个标的每场最多处理一条新闻，先分析再审核。单价填写服务商报价，日额度按新加坡时间重置。</p>
+    {authority&&<p>{({active:'已授权',paused:'已暂停',revoked:'已撤销',disabled:'未授权'} as Record<string,string>)[state]} · 今日 {authority.tokens} Token · 预留及估算 ${Number(authority.microusd/1e6).toFixed(6)}</p>}
+    <div className="actions left">
+      {state==='active'&&<button className="ghost" disabled={busy} onClick={()=>transition('pause')}>暂停</button>}
+      {state==='paused'&&<button className="ghost" disabled={busy} onClick={()=>transition('resume')}>恢复</button>}
+      {(state==='active'||state==='paused')&&<button className="ghost" disabled={busy} onClick={()=>transition('revoke')}>撤销授权</button>}
+    </div>
+    {(state==='disabled'||state==='revoked')&&<form className="v04Divider" onSubmit={grant}>
+      <div className="gatewayFields">
+        <label>标的（逗号分隔）<input name="symbols" defaultValue={symbol} required/></label>
+        <label>每日预算（美元）<input type="number" name="budget" min="0.000001" max="10" step="0.000001" required/></label>
+        <label>每日 Token 上限<input type="number" name="tokens" min="1" max="2000000" required/></label>
+        <label>情报输入（美元／百万 Token）<input type="number" name="intel_in" min="0" step="0.000001" required/></label>
+        <label>情报输出（美元／百万 Token）<input type="number" name="intel_out" min="0" step="0.000001" required/></label>
+        <label>审核输入（美元／百万 Token）<input type="number" name="audit_in" min="0" step="0.000001" required/></label>
+        <label>审核输出（美元／百万 Token）<input type="number" name="audit_out" min="0" step="0.000001" required/></label>
+      </div>
+      <label className="intelConsent"><input type="checkbox" name="confirm" required/>我同意在以上上限内自动发送情报给服务商</label>
+      <button className="ghost" disabled={busy}>授权自动 AI</button>
+    </form>}
+    <form className="v04Divider" onSubmit={network}>
+      <label className="v04Picker">境外连接<select value={mode} onChange={e=>setMode(e.target.value)}>
+        <option value="system">Windows 系统代理</option><option value="direct">直连</option><option value="custom">专用代理</option>
+      </select></label>
+      {mode==='custom'&&<div className="gatewayFields"><label>专用代理<input name="proxy" type="password" autoComplete="off" placeholder={proxyConfigured?'已保存，留空保留':'HTTP 或 HTTPS 代理地址'}/></label></div>}
+      <button className="ghost" disabled={busy}>保存网络设置</button>
+    </form>
+    {notice&&<p role="status">{notice}</p>}
+  </details>;
 }
 
 function ProviderForm({item,saved}:{item?:Provider; saved:(p:Provider)=>void}) {
@@ -211,12 +292,13 @@ export function ResearchWorkbench({symbol,horizon,onCompleted}:{symbol:string;ho
   const [notice,setNotice]=useState('');
   const [reply,setReply]=useState<any>(null);
   useEffect(()=>{let current=true;api('/research-pool?symbol='+symbol).then(data=>{if(current)setPool(data.items);}).catch(()=>{});return()=>{current=false;};},[symbol]);
-  async function run(action:'pool'|'no-ai'|'verified-ai'|'research') {
+  async function run(action:'pool'|'no-ai'|'verified-ai'|'market-state'|'research'|'research-task') {
     setBusy(true);setNotice('');
     try {
       if(action==='research') setReply(await api('/agents/run',{symbol,agent:'research',consent}));
       else {
-        const job=action==='pool'?await api('/research-pool/sync',{symbol}):await api('/backtests',{symbol,horizon,mode:action});
+        const job=action==='pool'?await api('/research-pool/sync',{symbol}):action==='research-task'?
+          await api('/experiments/tasks',{symbol,horizon,mode:'no-ai',agent_result:reply.id}):await api('/backtests',{symbol,horizon,mode:action});
         const result=await waitJob(job.id);setNotice(result.message);
         if(action==='pool') setPool((await api('/research-pool?symbol='+symbol)).items);
         else onCompleted();
@@ -230,11 +312,14 @@ export function ResearchWorkbench({symbol,horizon,onCompleted}:{symbol:string;ho
         <button className="ghost" disabled={busy} onClick={()=>run('pool')}>同步训练池</button>
         <button className="ghost" disabled={busy} onClick={()=>run('no-ai')}>运行无 AI 候选对照</button>
         <button className="ghost" disabled={busy} onClick={()=>run('verified-ai')}>运行经审核 AI 对照</button>
+        <button className="ghost" disabled={busy} onClick={()=>run('market-state')}>回测市场状态组合</button>
       </div>
       <div className="v04Actions"><label className="intelConsent"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>同意发送回测摘要给研究模型，可能收费</label>
         <button className="ghost" disabled={busy||!consent} onClick={()=>run('research')}>研究 Agent</button></div>
       {notice&&<p role="status">{notice}</p>}
-      {reply&&<div className="intelResult"><dl className="v04Record">{renderRecord(reply.result)}</dl></div>}
+      {reply&&<div className="intelResult"><dl className="v04Record">{renderRecord(reply.result)}</dl>
+        {reply.symbol===symbol&&<button className="ghost" disabled={busy} onClick={()=>run('research-task')}>关联并运行无 AI 对照</button>}
+      </div>}
     </div>
   </section>;
 }
@@ -257,9 +342,11 @@ export function DailyForecastPanel({symbol,settings=false}:{symbol:string;settin
       {error&&<p role="alert">{error}</p>}
       {payload?.latest_check&&<p>最近检查 {formatDate(payload.latest_check.checked_at)} · {labels[payload.latest_check.status]??payload.latest_check.status}</p>}
       {!settings&&payload&&(!payload.items.length?<p>暂无在真实盘前时段生成的记录。</p>:<div className="tableWrap"><table>
-        <thead><tr><th>生成时间</th><th>目标日</th><th>周期</th><th>参考价</th><th>真实收盘</th><th>收益绝对误差</th></tr></thead>
+        <thead><tr><th>生成时间</th><th>目标日</th><th>周期</th><th>模型</th><th>参考价</th><th>真实收盘</th><th>收益绝对误差</th><th>影子核验</th></tr></thead>
         <tbody>{payload.items.map((p:any)=><tr key={p.id}><td>{formatDate(p.generated_at)}</td><td>{p.target}</td><td>{p.horizon} 日</td>
-          <td>{p.forecast.price.toFixed(2)}</td><td>{p.outcome?.actual_close.toFixed(2)??'待核验'}</td><td>{p.outcome?(p.outcome.return_absolute_error*100).toFixed(2)+'%':'—'}</td></tr>)}</tbody>
+          <td>{p.forecast.price_model??'—'} · {p.forecast.version}</td><td>{p.forecast.price.toFixed(2)}</td>
+          <td>{p.outcome?.actual_close.toFixed(2)??'待核验'}</td><td>{p.outcome?(p.outcome.return_absolute_error*100).toFixed(2)+'%':'—'}</td>
+          <td>{p.forecast.shadows?`${Object.keys(p.shadow_outcomes??{}).length} / ${Object.values(p.forecast.shadows).filter((arm:any)=>arm.status==='recorded').length}`:'—'}</td></tr>)}</tbody>
       </table></div>)}
     </div>
   </section>;

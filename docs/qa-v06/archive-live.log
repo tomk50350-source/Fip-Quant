@@ -1,0 +1,11 @@
+RELOADED_V06_FIP 10644
+HEALTH {"broker": false, "mode": "research_only", "ok": true, "version": "1.0.6-pit"}
+LOCAL_VAULT_IMPORT {"host": "api.littlemelon.top", "key_returned": false, "provider": "\u672c\u5730\u4e2d\u8f6c", "sent_external_requests": 0}
+AUTO_AI {"ledger_microusd": 0, "ledger_tokens": 0, "state": "disabled"}
+NETWORK {"custom_configured": false, "mode": "system"}
+LIVE_SCHEDULE {"actual_rows": 0, "check": {"created": 0, "status": "outside_window", "verified": 0}, "enabled": true, "market_hash": "e4997deb6a2b387bfefcedf1acab32e557918d8c718686a853679df9d582de1a", "market_source": "https://query1.finance.yahoo.com/v8/finance/chart/BILI?interval=1d&range=5y&events=div%2Csplits", "next_session_collect_freeze_cutoff_verify": ["2026-12-02", "2026-12-02T21:45:00+08:00", "2026-12-02T22:05:00+08:00", "2026-12-02T22:15:00+08:00", "2026-12-03T05:30:00+08:00"], "symbol": "BILI"}
+LIVE_SCHEDULE {"actual_rows": 0, "check": {"created": 0, "status": "outside_window", "verified": 0}, "enabled": true, "market_hash": "bf4429f4e83a2c271e3265b90c3b7e599a67a2153f7e5cd2610b4d818c4850da", "market_source": "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh600487", "next_session_collect_freeze_cutoff_verify": ["2026-12-03", "2026-12-03T08:45:00+08:00", "2026-12-03T09:05:00+08:00", "2026-12-03T09:15:00+08:00", "2026-12-03T15:30:00+08:00"], "symbol": "600487.SH"}
+FRONTEND_ENTRY {"path": "/", "status": 200}
+FRONTEND_ENTRY {"path": "/intel", "status": 200}
+ARCHIVE_COUNTS {"ai_authorizations": 0, "forward_cohorts": 0, "prediction_freezes": 0, "prediction_outcomes": 0, "predictions": 0, "shadow_outcomes": 0}
+CURRENT_REAL_DATABASE_EXPORT {"path": "data\\acceptance-v06-real-archive.json", "sha256": "b141dc7c25602088caadc27fd48d93c70e7da40fc6a27c60698b488e8aa1f719"}

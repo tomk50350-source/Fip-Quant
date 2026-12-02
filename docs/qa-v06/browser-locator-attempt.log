@@ -1,0 +1,25 @@
+Traceback (most recent call last):
+  File "<stdin>", line 16, in <module>
+  File "C:\Users\Administrator\AppData\Local\Programs\Python\Python313\Lib\site-packages\playwright\sync_api\_generated.py", line 19887, in to_have_value
+    self._sync(self._impl_obj.to_have_value(value=value, timeout=timeout))
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Administrator\AppData\Local\Programs\Python\Python313\Lib\site-packages\playwright\_impl\_sync_base.py", line 115, in _sync
+    return task.result()
+           ~~~~~~~~~~~^^
+  File "C:\Users\Administrator\AppData\Local\Programs\Python\Python313\Lib\site-packages\playwright\_impl\_assertions.py", line 481, in to_have_value
+    await self._expect_impl(
+    ...<5 lines>...
+    )
+  File "C:\Users\Administrator\AppData\Local\Programs\Python\Python313\Lib\site-packages\playwright\_impl\_assertions.py", line 85, in _expect_impl
+    raise AssertionError(
+        f"{out_message}\nActual value: {actual}{error_message} {format_call_log(result.get('log'))}"
+    )
+AssertionError: Locator expected to have Value '本地中转'
+Actual value: None
+Error: strict mode violation: get_by_label("配置名称", exact=True) resolved to 2 elements:
+    1) <input value="本地中转" maxlength="80"/> aka get_by_role("textbox", name="配置名称")
+    2) <input value="网关 1" maxlength="60"/> aka get_by_role("group").filter(has_text="使用临时 API 连接AI API 管理OpenAI").get_by_label("配置名称")
+
+Call log:
+  - Expect "to_have_value" with timeout 5000ms
+  - waiting for get_by_label("配置名称", exact=True)

@@ -170,7 +170,7 @@ class RouterTests(unittest.TestCase):
                 app.include_router(build_router(Path(tmp)/'test.sqlite',lambda: httpx.Client(transport=httpx.MockTransport(upstream))))
                 with TestClient(app) as client:
                     body=cfg().model_dump(exclude={'api_key'})
-                    response=client.post('/api/v1/ai/test',json={**body,'api_key':'test-only'})
+                    response=client.post('/api/v1/ai/test',json={**body,'api_key':'test-only','consent':True})
                 self.assertEqual(response.status_code,502)
                 self.assertEqual(response.json()['detail'],f'Upstream HTTP {status}' if status else 'Upstream timeout')
                 self.assertNotIn('test-only',response.text)
@@ -193,7 +193,7 @@ class RouterTests(unittest.TestCase):
                 rows=c.get('/api/v1/intel/events?symbol=600487.SH').json();self.assertTrue(rows)
                 e=rows[0];body={'base_url':'https://gateway.example/v1','api_key':'test-only','model':'chosen-upstream','protocol':'auto'}
                 self.assertEqual(c.post('/api/v1/ai/models',json=body).json()['models'],['chosen-upstream'])
-                body['event_id']=e['id'];r=c.post('/api/v1/ai/analyze',json=body);self.assertEqual(r.status_code,200);self.assertFalse(r.json()['cached']);self.assertTrue(c.post('/api/v1/ai/analyze',json=body).json()['cached'])
+                body.update(event_id=e['id'],consent=True);r=c.post('/api/v1/ai/analyze',json=body);self.assertEqual(r.status_code,200);self.assertFalse(r.json()['cached']);self.assertTrue(c.post('/api/v1/ai/analyze',json=body).json()['cached'])
                 self.assertEqual(sum(p=='/v1/responses' for _,p in calls),1)
                 self.assertEqual(c.get('/api/v1/intel/features?symbol=600487.SH').json()['analyzed_count'],1)
                 self.assertNotIn(b'test-only',db.read_bytes())

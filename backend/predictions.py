@@ -10,7 +10,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from typing import Literal
 
-from .intelligence import Store, parse_stamp, stamp
+from .forward_eval import ALIGNMENT, enroll, evidence, initialize_forward, public_cohort, timing
+from .intelligence import Store, digest, parse_stamp, stamp
 from .market import calendar, utcnow
 from .model_releases import decide, initialize_releases, select_releases
 from .quant import HORIZONS, VERSION, study
@@ -36,7 +37,7 @@ class ReleaseInput(BaseModel):
 
 
 class PredictionArchive:
-    def __init__(self,path,instrument,sync,active,clock=utcnow,collect=None,saved_snapshot=None):
+    def __init__(self,path,instrument,sync,active,clock=utcnow,collect=None,saved_snapshot=None,*,aligned=False,automation=None):
         self.store=Store(path)
         self.instrument=instrument
         self.sync=sync
@@ -44,6 +45,8 @@ class PredictionArchive:
         self.clock=clock
         self.collect=collect
         self.saved_snapshot=saved_snapshot
+        self.aligned=aligned
+        self.automation=automation
         self.lock=threading.Lock()
         self.last_attempt={}
         self.last_collection={}
@@ -62,6 +65,8 @@ class PredictionArchive:
                 CREATE TABLE IF NOT EXISTS prediction_freezes(
                     symbol TEXT NOT NULL,issued_session TEXT NOT NULL,frozen_at TEXT NOT NULL,
                     cutoff TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(symbol,issued_session));
+                CREATE TABLE IF NOT EXISTS premarket_collection(id INTEGER PRIMARY KEY,symbol TEXT NOT NULL,
+                    issued_session TEXT NOT NULL,started_at TEXT NOT NULL,completed_at TEXT NOT NULL,payload TEXT NOT NULL);
                 CREATE TRIGGER IF NOT EXISTS freezes_no_update BEFORE UPDATE ON prediction_freezes
                     BEGIN SELECT RAISE(ABORT,'immutable premarket freeze'); END;
                 CREATE TRIGGER IF NOT EXISTS freezes_no_delete BEFORE DELETE ON prediction_freezes
@@ -75,6 +80,7 @@ class PredictionArchive:
                 CREATE TRIGGER IF NOT EXISTS outcomes_no_delete BEFORE DELETE ON prediction_outcomes
                     BEGIN SELECT RAISE(ABORT,'immutable outcome'); END;
             ''')
+            initialize_forward(db)
 
     def schedule(self,symbol,enabled=None):
         self.instrument(symbol)
@@ -84,7 +90,8 @@ class PredictionArchive:
                            (symbol,enabled))
             row=db.execute('SELECT enabled FROM prediction_schedule WHERE symbol=?',(symbol,)).fetchone()
         return {'symbol':symbol,'enabled':bool(row and row['enabled']),'horizons':list(HORIZONS),
-                'window':'交易所开盘前 45 至 15 分钟，进程保持运行；收盘后 30 分钟起核验。'}
+                'window':'开盘前 45 分钟起采集，提前 25 分钟冻结，提前 15 分钟停止写入。收盘 30 分钟后核验。'
+                if self.aligned else '交易所开盘前 45 至 15 分钟，进程保持运行；收盘后 30 分钟起核验。'}
 
     def list(self,symbol):
         self.instrument(symbol)
@@ -93,8 +100,13 @@ class PredictionArchive:
                          LEFT JOIN prediction_outcomes o ON p.id=o.prediction WHERE p.symbol=?
                          ORDER BY p.issued_session DESC,p.horizon LIMIT 100''',(symbol,)).fetchall()
             log=db.execute('SELECT checked_at,payload FROM prediction_cycles WHERE symbol=? ORDER BY id DESC LIMIT 1',(symbol,)).fetchone()
+            shadows={}
+            for outcome in db.execute('''SELECT s.* FROM shadow_outcomes s JOIN predictions p ON p.id=s.prediction
+                WHERE p.symbol=? ORDER BY p.issued_session DESC,p.horizon LIMIT 300''',(symbol,)):
+                shadows.setdefault(outcome['prediction'],{})[outcome['mode']]={'verified_at':outcome['verified_at'],**json.loads(outcome['payload'])}
         items=[{**{key:row[key] for key in ('id','symbol','issued_session','target','horizon','generated_at','cutoff','verified_at')},
-                'forecast':json.loads(row['payload']),'outcome':json.loads(row['outcome']) if row['outcome'] else None} for row in rows]
+                'forecast':json.loads(row['payload']),'outcome':json.loads(row['outcome']) if row['outcome'] else None,
+                'shadow_outcomes':shadows.get(row['id'],{})} for row in rows]
         return {'items':items,'latest_check':dict(checked_at=log['checked_at'],**json.loads(log['payload'])) if log else None}
 
     def log(self,symbol,result):
@@ -113,32 +125,72 @@ class PredictionArchive:
                            (symbol,session)).fetchone()
         return json.loads(row['payload']) if row else None
 
-    def freeze(self,symbol,session,cutoff,primary,benchmark,collection):
+    def freeze(self,symbol,session,cutoff,primary,benchmark,collection,*,decision=None):
         captured=self.clock()
         frozen_at=stamp(captured)
-        if captured>cutoff or (parse_stamp(primary['captured']) or '~')>frozen_at:
+        observed=stamp(decision or captured)
+        if captured>cutoff or (decision and captured<decision) or (parse_stamp(primary['captured']) or '~')>observed:
             return None
-        if benchmark and (parse_stamp(benchmark['captured']) or '~')>frozen_at:
+        if benchmark and (parse_stamp(benchmark['captured']) or '~')>observed:
             benchmark=None
         with self.store.connect() as db:
             # Serialize the freeze and its immutable input references with other writers.
             db.execute('BEGIN IMMEDIATE')
-            releases=select_releases(db,symbol,frozen_at)
+            releases=select_releases(db,symbol,observed,require_forward=self.aligned)
             inputs={}
             prices=json.loads(primary['bars'])
-            for mode in {'no-ai',*(release['mode'] for release in releases.values())}:
-                material=load_research(db,symbol,prices,mode,as_of=captured)
+            modes=('no-ai','verified-ai') if self.aligned else {'no-ai',*(release['mode'] for release in releases.values())}
+            latest_observed=not self.aligned or any(item.get('category')=='news' and item.get('status')=='ok' for item in collection)
+            for mode in modes:
+                material=load_research(db,symbol,prices,mode,as_of=decision or captured,aligned=self.aligned,
+                                       latest_observed=latest_observed)
                 row=material['matrix'][-1]
                 features={key:float(v) if math.isfinite(v) else None for key,v in zip(FEATURES,row)}
                 inputs[mode]=dict(fingerprint=material['fingerprint'],manifest=material['manifest'],latest=features)
             freeze=dict(frozen_at=frozen_at,cutoff=stamp(cutoff),version=VERSION,
                         primary=primary['hash'],benchmark=benchmark['hash'] if benchmark else None,
                         collection=collection,inputs=inputs,releases=releases)
+            if self.aligned:
+                cohort=enroll(db,symbol,self.instrument(symbol),VERSION,session,prices[-1][0],captured)
+                freeze.update(alignment=ALIGNMENT,decision_at=observed,anchor=prices[-1][0],cohort=cohort)
+                freeze['fingerprint']=digest(freeze)
             if self.clock()>cutoff:
                 return None
             db.execute('INSERT OR IGNORE INTO prediction_freezes VALUES(?,?,?,?,?)',
                        (symbol,session,frozen_at,stamp(cutoff),json.dumps(freeze,ensure_ascii=False,sort_keys=True)))
         return self.frozen(symbol,session)
+
+    def snapshot_before(self,symbol,decision):
+        with self.store.connect() as db:
+            return tuple(db.execute('''SELECT * FROM dataset WHERE symbol=? AND role=? AND julianday(captured)<=julianday(?)
+                    ORDER BY json_extract(bars,'$[#-1][0]') DESC,captured DESC,hash LIMIT 1''',
+                    (symbol,role,stamp(decision))).fetchone() for role in ('primary','benchmark'))
+
+    def collect_aligned(self,symbol,config,session,anchor_close,decision):
+        started=self.clock()
+        with self.store.connect() as db:
+            prior=db.execute('SELECT 1 FROM premarket_collection WHERE symbol=? AND issued_session=? LIMIT 1',
+                             (symbol,session)).fetchone()
+        if prior or started>=decision:
+            return
+        try:
+            report=self.collect(symbol,config)['sources']
+        except Exception as error:
+            report=[{'source':'collection','status':'failed','reason':type(error).__name__}]
+        if self.automation and self.clock()<decision:
+            try:
+                report.append(self.automation(symbol,anchor_close,decision))
+            except Exception as error:
+                report.append({'source':'automatic-ai','status':'failed','reason':type(error).__name__})
+        with self.store.connect() as db:
+            db.execute('INSERT INTO premarket_collection(symbol,issued_session,started_at,completed_at,payload) VALUES(?,?,?,?,?)',
+                       (symbol,session,stamp(started),stamp(self.clock()),json.dumps(report,ensure_ascii=False)))
+
+    def collected_before(self,symbol,session,decision):
+        with self.store.connect() as db:
+            row=db.execute('''SELECT payload FROM premarket_collection WHERE symbol=? AND issued_session=? AND completed_at<=?
+                ORDER BY id DESC LIMIT 1''',(symbol,session,stamp(decision))).fetchone()
+        return json.loads(row['payload']) if row else [{'source':'premarket','status':'missing_before_decision'}]
 
     def tick(self,symbol,manual=False):
         config=self.instrument(symbol)
@@ -149,8 +201,8 @@ class PredictionArchive:
         current=self.clock()
         cal=calendar(config)
         session=current.astimezone(ZoneInfo(config['tz'])).date().isoformat()
-        cutoff=cal.session_open(session).to_pydatetime()-timedelta(minutes=15) if cal.is_session(session) else None
-        in_window=cutoff and cutoff-timedelta(minutes=30)<=current<=cutoff
+        start,decision,cutoff=timing(cal,session) if cal.is_session(session) else (None,None,None)
+        in_window=cutoff and start<=current<=cutoff
         with self.store.connect() as db:
             issued={row['horizon'] for row in db.execute('SELECT horizon FROM predictions WHERE symbol=? AND issued_session=?',(symbol,session))}
             pending=db.execute('''SELECT p.* FROM predictions p LEFT JOIN prediction_outcomes o ON p.id=o.prediction
@@ -168,7 +220,8 @@ class PredictionArchive:
         desired=max(([anchor] if anchor else [])+[row['target'] for row in waiting])
         sync_error=None
         refresh_benchmark=self.saved_snapshot and wants_forecast and (not benchmark_last or benchmark_last<anchor)
-        if (not pinned or waiting) and (not last or last<desired or refresh_benchmark):
+        can_refresh=not self.aligned or not wants_forecast or bool(waiting) or current<decision
+        if can_refresh and (not pinned or waiting) and (not last or last<desired or refresh_benchmark):
             last_attempt=self.last_attempt.get(symbol)
             if last_attempt and current-last_attempt<timedelta(minutes=5) and not manual:
                 sync_error='retry_pending'
@@ -180,7 +233,16 @@ class PredictionArchive:
                 except Exception as error:
                     sync_error=type(error).__name__
         created=verified=0
-        if self.collect and wants_forecast and not pinned and self.clock()<cutoff:
+        if self.aligned and wants_forecast and not pinned:
+            if self.collect and self.clock()<decision:
+                self.collect_aligned(symbol,config,session,cal.session_close(anchor).to_pydatetime(),decision)
+            if decision<=self.clock()<=cutoff:
+                p,b=self.snapshot_before(symbol,decision)
+                if p and json.loads(p['bars'])[-1][0]==anchor:
+                    pinned=self.freeze(symbol,session,cutoff,p,b,self.collected_before(symbol,session,decision),decision=decision)
+            elif not waiting:
+                return {'status':'waiting_for_freeze','created':0,'verified':0,'decision_at':stamp(decision)}
+        elif self.collect and wants_forecast and not pinned and self.clock()<cutoff:
             previous=self.last_collection.get(symbol)
             if not previous or previous[0]!=session or current-previous[1]>=timedelta(minutes=5):
                 try:
@@ -243,6 +305,8 @@ class PredictionArchive:
     def forecast(self,symbol,prices,matched,horizon,frozen):
         if not frozen:
             return study(symbol,prices,matched,horizon)['snapshot']
+        if frozen.get('alignment')==ALIGNMENT:
+            return self.aligned_forecast(symbol,prices,matched,horizon,frozen)
         release=frozen['releases'].get(str(horizon))
         fallback='no_validated_release'
         if release:
@@ -263,17 +327,88 @@ class PredictionArchive:
         baseline=study(symbol,prices,matched,horizon)['snapshot']
         return self.archive_payload(baseline,frozen,release,fallback) if baseline else None
 
+    def aligned_forecast(self,symbol,prices,matched,horizon,frozen):
+        cohort=frozen['cohort']
+        training_end=cohort['train_through'] if cohort else None
+        baseline=study(symbol,prices,matched,horizon,training_end=training_end)['snapshot']
+        if not baseline:
+            return None
+        release=frozen['releases'].get(str(horizon))
+        fallback='no_validated_release'
+        used=baseline
+        shadows={'m00':{'status':'recorded','forecast':{
+            **baseline['m00'],'as_of':baseline['as_of'],'target':baseline['target'],'anchor':baseline['anchor'],
+            'weights':{'M00':1.},'training_end':training_end}}}
+        materials={}
+        for mode,recipe in (cohort['recipes'].items() if cohort else ()):
+            result,reason=self.run_recipe(symbol,prices,matched,horizon,frozen,recipe,training_end,materials)
+            if result and result.get('candidate_shadow'):
+                shadows[mode]={'status':'recorded','forecast':{**result['candidate_shadow'],'training_end':training_end}}
+            else:
+                shadows[mode]={'status':'unavailable','reason':reason}
+            if (release and release['recipe']==recipe and release['training_end']==training_end and
+                    result and result.get('candidate_shadow')):
+                used=result
+        if release:
+            if used is baseline:
+                result,reason=self.run_recipe(symbol,prices,matched,horizon,frozen,release['recipe'],release['training_end'],materials)
+                if result and result.get('candidate_shadow'):
+                    used=result
+            if used is not baseline and used['price_gate'].get(release['model'])=='active':
+                fallback=None
+            else:
+                fallback='release_unavailable_or_retired'
+                used=baseline
+        if fallback:
+            prediction=self.archive_payload(baseline,frozen,release,fallback)
+        else:
+            # Release the exact forecast shape and fusion weights that were shadowed.
+            selected={**used,**used['candidate_shadow']}
+            prediction=self.archive_payload(selected,frozen,release,None)
+        return {**prediction,'decision_at':frozen['decision_at'],'freeze_fingerprint':frozen['fingerprint'],
+                'cohort':cohort['id'] if cohort else None,'training_end':release['training_end'] if not fallback else training_end,
+                'shadows':shadows}
+
+    def run_recipe(self,symbol,prices,matched,horizon,frozen,recipe,training_end,cache):
+        mode=recipe['mode']
+        if mode=='verified-ai' and frozen['inputs'][mode]['latest']['reviewed_ai_sentiment_7d'] is None:
+            return None,'missing_audited_premarket_signal'
+        if mode not in cache:
+            inputs=frozen['inputs'][mode]
+            with self.store.connect() as db:
+                cache[mode]=load_research(db,symbol,prices,mode,as_of=datetime.fromisoformat(frozen['decision_at']),aligned=True,
+                    latest_observed=inputs['manifest']['latest_observed'],peer_fingerprints=inputs['manifest']['peers'])
+        raw=cache[mode]
+        if raw['fingerprint']!=frozen['inputs'][mode]['fingerprint']:
+            return None,'frozen_inputs_changed'
+        material={**raw,'recipe':recipe,'allowed_models':{recipe['model']}}
+        try:
+            result=study(symbol,prices,matched,horizon,material,training_end=training_end)['snapshot']
+        except ValueError as error:
+            return None,str(error)
+        except (ImportError,ArithmeticError,RuntimeError) as error:
+            return None,type(error).__name__
+        return result,'candidate_or_calibration_unavailable'
+
     @staticmethod
     def archive_payload(snapshot,frozen,release,fallback):
         prediction=dict(snapshot)
+        component_models={'price':'M00','probability':'M00','interval':'M00'}
         if fallback:
             prediction.update(snapshot['m00'])
+            prediction['weights']={'M00':1.}
         else:
-            if not release['components']['probability'] or snapshot['probability_gate']['status']!='active':
+            component_models['price']=release['model']
+            if release['components']['probability'] and snapshot['probability_gate']['status']=='active':
+                component_models['probability']='calibrated_logistic'
+            else:
                 prediction['probability']=snapshot['m00']['probability']
-            if not release['components']['interval']:
+            if release['components']['interval']:
+                component_models['interval']=release['model']
+            else:
                 prediction.update({key:snapshot['m00'][key] for key in ('lo','hi')})
         return dict(prediction,price_model='M00' if fallback else release['model'],release=release,
+                    component_models=component_models,
                     fallback_reason=fallback,freeze_at=frozen['frozen_at'],
                     research_fingerprints={mode:data['fingerprint'] for mode,data in frozen['inputs'].items()},
                     overnight_events=frozen['inputs']['no-ai']['latest']['overnight_event_count'])
@@ -304,6 +439,21 @@ class PredictionArchive:
                         fallback_reason=forecast.get('fallback_reason')))
                 count+=db.execute('INSERT OR IGNORE INTO prediction_outcomes VALUES(?,?,?)',
                                   (sent['id'],stamp(self.clock()),json.dumps(payload,ensure_ascii=False))).rowcount
+                if forecast.get('cohort') and same_basis:
+                    for mode,arm in forecast.get('shadows',{}).items():
+                        if arm['status']!='recorded':
+                            continue
+                        point=arm['forecast']
+                        lower=math.log(point['lo']/point['anchor'])
+                        upper=math.log(point['hi']/point['anchor'])
+                        score={'return_absolute_error':abs(realized-point['return_log']),
+                               'probability_brier':(point['probability']-int(realized>0))**2,
+                               'return_interval_covered': lower<=realized<=upper,'return_interval_width':upper-lower,
+                               'actual_return':realized,'actual_close':actual[4],'target':sent['target'],
+                               'source':primary['source'],'market_hash':primary['hash'],'version':forecast['version'],
+                               'prediction_at':sent['generated_at'],'decision_at':forecast['decision_at']}
+                        db.execute('INSERT OR IGNORE INTO shadow_outcomes VALUES(?,?,?,?,?,?)',
+                            (sent['id'],mode,forecast['cohort'],point.get('recipe'),stamp(self.clock()),json.dumps(score,ensure_ascii=False)))
         return count
 
     def loop(self,stop):
@@ -354,8 +504,16 @@ class PredictionArchive:
             self.instrument(request.symbol)
             try:
                 with self.store.connect() as db:
-                    return decide(db,when=stamp(self.clock()),**request.model_dump())
+                    return decide(db,when=stamp(self.clock()),require_forward=self.aligned,**request.model_dump())
             except ValueError as error:
                 raise HTTPException(409,str(error)) from None
+
+        @r.get('/forward')
+        def forward(symbol:str):
+            config=self.instrument(symbol)
+            with self.store.connect() as db:
+                items=[public_cohort(row) for row in db.execute('SELECT * FROM forward_cohorts WHERE symbol=? ORDER BY first_session DESC LIMIT 10',(symbol,))]
+                return {'items':[dict(item,validation={str(h):{mode:evidence(db,item,config,h,mode,self.clock())
+                        for mode in item['recipes']} for h in HORIZONS}) for item in items]}
 
         return r

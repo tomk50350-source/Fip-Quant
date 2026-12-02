@@ -2,16 +2,18 @@
 import json
 import sqlite3
 import threading
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from .credentials import VaultError, WindowsVault
-from .intelligence import Connection, Gateway, SYSTEM, Store, normalized_url, parse_analysis, stamp
+from .intelligence import Connection, Gateway, SYSTEM, Store, digest, normalized_url, parse_analysis, stamp
 from .network import SystemProxyUnavailable, outbound_client
 
 Agent = Literal['intelligence', 'audit', 'research']
@@ -214,14 +216,122 @@ class ProviderStore:
         return record
 
 
-def build_provider_router(path, instrument_lookup, *, vault=None, client_factory=None):
-    store = ProviderStore(path, vault)
+@dataclass
+class AgentCall:
+    route: dict
+    revision: str
+    cfg: Connection
+    proxy: str | None
+    timeout: float
+    text: str
+    prompt: str
+    event: dict | None
+    based_on: str | None
+
+
+def route_revision(store,agent):
+    with store.events.connect() as db:
+        row=db.execute('''SELECT r.*,p.updated_at,p.protocol AS default_protocol FROM agent_routes r
+            JOIN providers p ON p.id=r.provider WHERE r.agent=?''',(agent,)).fetchone()
+    if not row:
+        raise HTTPException(409,'请先在系统设置配置该 Agent 的模型。')
+    route=dict(row)
+    return route,digest(route)
+
+
+def prepare_agent(store,body):
+    route,revision=route_revision(store,body.agent)
+    based_on=None
+    event=None
+    if body.agent=='research':
+        if body.event_id:
+            raise HTTPException(422,'研究 Agent 使用本机回测摘要。')
+        with store.events.connect() as db:
+            runs=db.execute('SELECT id,result FROM runs WHERE symbol=? ORDER BY rowid DESC LIMIT 4',(body.symbol,)).fetchall()
+            errors=[]
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prediction_cycles'").fetchone():
+                errors=db.execute('SELECT payload FROM prediction_cycles WHERE symbol=? ORDER BY id DESC LIMIT 4',(body.symbol,)).fetchall()
+        if not runs:
+            raise HTTPException(409,'请先完成一组回测。')
+        studies=[json.loads(row['result']) for row in runs]
+        payload={'symbol':body.symbol,'experiments':[{key:study.get(key) for key in
+                 ('run_id','horizon','status','metrics','windows','feature_coverage')} for study in studies],
+                 'observed_failures':[json.loads(row['payload']) for row in errors]}
+        based_on=runs[0]['id']
+        prompt=RESEARCH_PROMPT
+    else:
+        if not body.event_id:
+            raise HTTPException(422,'请选择一条情报。')
+        try:
+            event=store.events.get(body.event_id)
+        except KeyError:
+            raise HTTPException(404,'情报不存在。') from None
+        now=stamp()
+        if event['symbol']!=body.symbol or event['captured_at']>now or (event['published_at'] and event['published_at']>now):
+            raise HTTPException(409,'情报不属于当前标的或尚未可用。')
+        payload={key:event[key] for key in ('symbol','title','summary','category','url')}
+        prompt=SYSTEM
+        if body.agent=='audit':
+            prior=store.latest_intelligence(body.symbol,body.event_id)
+            if not prior:
+                raise HTTPException(409,'请先运行情报 Agent。')
+            based_on=prior['id']
+            payload['proposed_analysis']=json.loads(prior['payload'])
+            prompt=AUDIT_PROMPT
+    cfg,proxy,timeout=store.connection(route['provider'],route['model'],route['protocol'])
+    if route_revision(store,body.agent)[1]!=revision:
+        raise HTTPException(409,'Agent 路由正在更新，请重试。')
+    return AgentCall(route,revision,cfg,proxy,timeout,json.dumps(payload,ensure_ascii=False),prompt,event,based_on)
+
+
+def call_agent(store,body,plan,client_factory,*,output_limit=1200):
+    with client_factory(plan.proxy,plan.timeout) as conn:
+        gateway=Gateway(plan.cfg,conn)
+        protocol,text,usage=gateway.call(plan.text,plan.prompt,output_limit=output_limit)
+    if body.agent=='intelligence':
+        result=parse_analysis(text,plan.event)
+    elif body.agent=='audit':
+        result=Audit.model_validate_json(text)
+        if ((not result.evidence and result.verdict!='unverified') or
+                (result.evidence and result.evidence not in plan.event['title'] and result.evidence not in plan.event['summary'])):
+            raise ValueError('Invalid auditor evidence')
+    else:
+        result=ResearchPlan.model_validate_json(text)
+    if any(secret and secret in value for secret in (gateway.key,plan.proxy)
+           for value in result.model_dump().values() if isinstance(value,str)):
+        raise ValueError('Upstream returned credential')
+    return store.append(body,plan.route,protocol,result,usage,plan.based_on)
+
+
+def provider_client(proxy,timeout):
+    return outbound_client(httpx.Timeout(timeout,connect=min(timeout,7)),proxy_override=proxy)
+
+
+def local_gateway(path):
+    entries={}
+    keys={'FIP_AI_BASE_URL','FIP_AI_API_KEY','FIP_AI_MODEL','FIP_AI_PROTOCOL'}
+    if path.stat().st_size>16_000:
+        raise ValueError('Local file too large')
+    for line in path.read_text(encoding='utf-8-sig').splitlines():
+        key,_,value=line.partition('=')
+        key=key.strip()
+        if key in keys:
+            value=value.strip()
+            entries[key]=value[1:-1] if value[:1] in ('"',"'") and value[-1:]==value[:1] else value
+    if not entries.get('FIP_AI_API_KEY') or not entries.get('FIP_AI_BASE_URL'):
+        raise ValueError('Missing local configuration')
+    return ProviderInput(name='本地中转',base_url=entries['FIP_AI_BASE_URL'],api_key=entries['FIP_AI_API_KEY'],
+                         model=entries.get('FIP_AI_MODEL',''),protocol=entries.get('FIP_AI_PROTOCOL') or 'auto')
+
+
+def build_provider_router(path, instrument_lookup, *, vault=None, client_factory=None, store=None, local_env=None):
+    store = store or ProviderStore(path, vault)
     router = APIRouter(prefix='/api/v1')
 
     def client(proxy, timeout):
         if client_factory:
             return client_factory(proxy, timeout)
-        return outbound_client(httpx.Timeout(timeout, connect=min(timeout, 7)), proxy_override=proxy)
+        return provider_client(proxy,timeout)
 
     def unwrap(lookup):
         try:
@@ -240,6 +350,20 @@ def build_provider_router(path, instrument_lookup, *, vault=None, client_factory
     @router.post('/providers', status_code=201)
     def save(request: ProviderInput):
         return unwrap(lambda: store.save(request))
+
+    @router.post('/providers/import-local')
+    def import_local():
+        if not local_env:
+            raise HTTPException(409,'本机配置导入不可用。')
+        try:
+            request=local_gateway(Path(local_env))
+            base=normalized_url(request.base_url)
+        except (OSError,ValueError,ValidationError):
+            raise HTTPException(422,'请在项目的 .env.local 填写中转地址和 Key，并核对模型协议。') from None
+        with store.events.connect() as db:
+            row=db.execute('SELECT id FROM providers WHERE name=? AND base_url=? ORDER BY updated_at DESC LIMIT 1',
+                           (request.name,base)).fetchone()
+        return unwrap(lambda:store.save(request,row['id'] if row else None))
 
     @router.post('/providers/{identifier:uuid}')
     def update(identifier: UUID, request: ProviderInput):
@@ -295,66 +419,14 @@ def build_provider_router(path, instrument_lookup, *, vault=None, client_factory
                  'result': json.loads(row['payload']), 'usage': json.loads(row['usage'])} for row in rows]
 
     @router.post('/agents/run')
-    def run(body: AgentInput):
+    def run(body:AgentInput):
         instrument_lookup(body.symbol)
         if not body.consent:
-            raise HTTPException(422, '请先确认可能产生的 API 费用。')
-        with store.events.connect() as db:
-            route = db.execute('SELECT * FROM agent_routes WHERE agent=?', (body.agent,)).fetchone()
-            if route is None:
-                raise HTTPException(409, '请先在系统设置配置该 Agent 的模型。')
-            runs = db.execute('SELECT id,result FROM runs WHERE symbol=? ORDER BY rowid DESC LIMIT 4', (body.symbol,)).fetchall() if body.agent == 'research' else []
-        based_on = None
-        event = None
-        if body.agent == 'research':
-            if body.event_id:
-                raise HTTPException(422, '研究 Agent 使用本机回测摘要。')
-            if not runs:
-                raise HTTPException(409, '请先完成一组回测。')
-            studies = [json.loads(row['result']) for row in runs]
-            payload = {'symbol': body.symbol, 'experiments': [{key: study.get(key) for key in
-                       ('run_id', 'horizon', 'status', 'metrics', 'windows')} for study in studies]}
-            based_on = runs[0]['id']
-            prompt = RESEARCH_PROMPT
-        else:
-            if not body.event_id:
-                raise HTTPException(422, '请选择一条情报。')
-            try:
-                event = store.events.get(body.event_id)
-            except KeyError:
-                raise HTTPException(404, '情报不存在。') from None
-            if event['symbol'] != body.symbol or (event['published_at'] and event['published_at'] > stamp()):
-                raise HTTPException(409, '情报不属于当前标的或尚未可用。')
-            payload = {key: event[key] for key in ('symbol', 'title', 'summary', 'category', 'url')}
-            prompt = SYSTEM
-            if body.agent == 'audit':
-                prior = store.latest_intelligence(body.symbol, body.event_id)
-                if not prior:
-                    raise HTTPException(409, '请先运行情报 Agent。')
-                based_on = prior['id']
-                payload['proposed_analysis'] = json.loads(prior['payload'])
-                prompt = AUDIT_PROMPT
-        cfg, proxy, timeout = unwrap(lambda: store.connection(route['provider'], route['model'], route['protocol']))
+            raise HTTPException(422,'请先确认可能产生的 API 费用。')
+        plan=unwrap(lambda:prepare_agent(store,body))
         try:
-            with client(proxy, timeout) as conn:
-                gateway = Gateway(cfg, conn)
-                protocol, text, usage = gateway.call(json.dumps(payload, ensure_ascii=False), prompt, output_limit=1200)
-            if body.agent == 'intelligence':
-                result = parse_analysis(text, event)
-            elif body.agent == 'audit':
-                result = Audit.model_validate_json(text)
-                if ((not result.evidence and result.verdict != 'unverified') or
-                        (result.evidence and result.evidence not in event['title'] and result.evidence not in event['summary'])):
-                    raise ValueError('Invalid auditor evidence')
-            else:
-                result = ResearchPlan.model_validate_json(text)
-            values = result.model_dump().values()
-            # Check decoded fields as a provider can JSON-escape an echoed secret.
-            if any(secret and secret in value for secret in (gateway.key, proxy)
-                   for value in values if isinstance(value,str)):
-                raise ValueError('Upstream returned credential')
-            return store.append(body, route, protocol, result, usage, based_on)
+            return call_agent(store,body,plan,client)
         except Exception as error:
-            raise HTTPException(502, safe_error(error)) from None
+            raise HTTPException(502,safe_error(error)) from None
 
     return router

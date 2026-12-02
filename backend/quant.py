@@ -8,10 +8,10 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 from .market import calendar, instrument_config, next_sessions
-from .model_validation import interval_bounds, price_gate, probability_gate, recent_matured
+from .model_validation import MIN_REVIEW, interval_bounds, price_gate, probability_gate, recent_matured
 from .research_candidates import available_candidates, candidate_predictions, garch_volatility
 
-VERSION='1.0.4-pit'
+VERSION='1.0.6-pit'
 HORIZONS=(1,3,5,20)
 NAMES={'M00':'随机游走','M01':'量价 · Elastic Net','M02':'市场联动 · Ridge','M04-T':'梯度提升树','M04-F':'校准权重融合'}
 SIGNALS=[
@@ -102,6 +102,8 @@ def prepare_peers(research,h,width):
         price,x=fmat(bars,[],sessions)
         i=np.arange(60,len(bars)-h)
         i=i[(order[i+h]-order[i]==h)&(order[i]-order[i-60]==60)]
+        if research.get('training_end'):
+            i=i[dates[i+h]<=research['training_end']]
         if len(i):
             batches.append((np.c_[x[i,:9],np.full((len(i),width),np.nan)],price[i+h]-price[i],dates[i+h]))
     return tuple(np.concatenate(parts) for parts in zip(*batches)) if batches else None
@@ -134,10 +136,10 @@ def risk_experiment(log_prices,y,ci,test,blend,h):
             'interval_width':float(np.mean(upper[ok]-lower[ok]))}
 
 
-def study(symbol,b,bm,h,research=None):
+def study(symbol,b,bm,h,research=None,*,training_end=None):
     with threadpool_limits(limits=2):
-        return _study(symbol,b,bm,h,research)
-def _study(symbol,b,bm,h,research=None):
+        return _study(symbol,b,bm,h,research,training_end)
+def _study(symbol,b,bm,h,research=None,training_end=None):
     n=len(b)
     if n<330+3*h: raise ValueError('研究至少需要 %d 条合格历史日线'%(330+3*h))
     c=instrument_config(symbol); cal=calendar(c)
@@ -149,8 +151,20 @@ def _study(symbol,b,bm,h,research=None):
     for i in range(60,n-h):
         if order[i+h]-order[i]==h and order[i]-order[i-60]==60:
             y[i]=a[i+h]-a[i]
+    day_labels=np.asarray([row[0] for row in b])
+    development_n=int(np.searchsorted(day_labels,training_end,side='right')) if training_end else n
     usable=np.flatnonzero(np.isfinite(y))
-    first=int(n*.56); final=int(n*.77)
+    usable=usable[usable+h<development_n]
+    first=int(development_n*.56); final=int(development_n*.77)
+    recipe=research.get('recipe') if research else None
+    matrix=research['matrix'].copy() if research else None
+    if recipe:
+        aligned_days=usable[np.isfinite(matrix[usable,5])]
+        if len(aligned_days)>=86+2*h:
+            first=aligned_days[max(30+h,int(len(aligned_days)*.42))]
+            final=aligned_days[max(58+2*h,int(len(aligned_days)*.66))]
+        elif recipe['mode']=='verified-ai':
+            raise ValueError('尚未积累足够真实盘前冻结并审核的 AI 样本。')
     train=usable[usable+h<first]
     ci=usable[(usable>=first)&(usable+h<final)]
     test=usable[usable>=final]
@@ -160,10 +174,12 @@ def _study(symbol,b,bm,h,research=None):
     candidate_context=None
     candidate_names={}
     if research is not None:
-        matrix=research['matrix']
         if research['manifest']['mode']=='verified-ai' and (np.isfinite(matrix[train,-1]).sum()<30 or
                 np.isfinite(matrix[ci,-1]).sum()<28):
             raise ValueError('审核通过且按时点可用的 AI 情报样本不足，暂不生成对照成绩。')
+        if recipe:
+            # A feature absent throughout fitting cannot appear only in the live input.
+            matrix[:,~np.isfinite(matrix[train]).any(axis=0)]=np.nan
         x=np.c_[x,matrix]
         candidate_names=available_candidates()
         if research.get('allowed_models') is not None:
@@ -172,31 +188,51 @@ def _study(symbol,b,bm,h,research=None):
         if not candidate_names:
             raise ValueError('请先安装 requirements-research.txt 中的候选模型依赖。')
         codes.extend(candidate_names)
-        candidate_context=np.asarray([row[0] for row in b]),prepare_peers(research,h,matrix.shape[1])
+        candidate_context=day_labels,prepare_peers({**research,'training_end':training_end},h,matrix.shape[1])
     cp,cprob,cbase=fit_predict(x,y,train,ci,codes,h,candidate_context)
     loss={k:float(np.mean(abs(cp[k]-y[ci]))) for k in codes if np.isfinite(cp[k]).all()}
     scale=np.maximum(x[:,4]*np.sqrt(h),.003)
     forecasts={code:np.full(n,np.nan) for code in codes}
     raw=np.full(n,np.nan); historical_base=np.full(n,np.nan); blend=np.full(n,np.nan)
+    regime=(x[:,4]>np.median(x[train,4])*1.35).astype(int)*3+np.select([x[:,2]>.04,x[:,2]<-.04],[2,0],default=1)
+    use_regime=bool(recipe and recipe['market_state'])
+    shadow_code=recipe['model'] if recipe else None
+    shadow_fraction=recipe['weights'][shadow_code] if recipe else None
+    shadow=np.full(n,np.nan)
+    shadow_lo=[]; shadow_hi=[]
     for code in codes:
         forecasts[code][ci]=cp[code]
     raw[ci]=cprob; historical_base[ci]=cbase
     weights,price_states=price_gate(loss,forecasts,y,np.empty(0,dtype=int))
     blend[ci]=fused(cp,weights)
+    if recipe:
+        shadow[ci]=cp[shadow_code]*shadow_fraction
     probs=[]; lo=[]; hi=[]; base_lo=[]; base_hi=[]; gates=[]
     for offset in range(0,len(test),24):
         idx=test[offset:offset+24]; tr=usable[usable+h<idx[0]]
         known=recent_matured(np.r_[ci,test[:offset]],idx[0],h)
         recent=recent_matured(test[:offset],idx[0],h,96)
+        if use_regime:
+            same_state=recent[regime[recent]==regime[idx[0]]]
+            if len(same_state)>=MIN_REVIEW:
+                recent=same_state
         weights,price_states=price_gate(loss,forecasts,y,recent)
         predictions,prob,hist=fit_predict(x,y,tr,idx,codes,h,candidate_context)
         probability,probability_state=probability_gate(y,raw,historical_base,known,h,prob,hist)
         center=fused(predictions,weights)
         lower,upper=interval_bounds(y,blend,scale,known,center,scale[idx])
         reference_lower,reference_upper=interval_bounds(y,forecasts['M00'],scale,known,predictions['M00'],scale[idx])
+        if recipe:
+            shadow[idx]=predictions[shadow_code]*shadow_fraction
+            if np.isfinite(shadow[known]).sum()>=MIN_REVIEW:
+                s_lo,s_hi=interval_bounds(y,shadow,scale,known,shadow[idx],scale[idx])
+            else:
+                s_lo=s_hi=np.full(len(idx),np.nan)
+            shadow_lo.extend(s_lo); shadow_hi.extend(s_hi)
         lo.extend(lower); hi.extend(upper); base_lo.extend(reference_lower); base_hi.extend(reference_upper)
         probs.extend(probability)
-        gates.append(dict(anchor=b[idx[0]][0],price=price_states,weights=weights,probability=probability_state))
+        gates.append(dict(anchor=b[idx[0]][0],price=price_states,weights=weights,probability=probability_state,
+                          market_state=int(regime[idx[0]]) if use_regime else None,review_n=len(recent)))
         for code in codes:
             forecasts[code][idx]=predictions[code]
         raw[idx]=prob; historical_base[idx]=hist; blend[idx]=center
@@ -210,7 +246,12 @@ def _study(symbol,b,bm,h,research=None):
     snapshot=None
     if clean and len(targets)==h:
         pl,pr,baseline=fit_predict(x,y,usable,np.asarray([n-1]),codes,h,candidate_context)
-        weights,price_states=price_gate(loss,forecasts,y,recent_matured(test,n-1,h,96))
+        recent=recent_matured(test,n-1,h,96)
+        if use_regime:
+            same_state=recent[regime[recent]==regime[-1]]
+            if len(same_state)>=MIN_REVIEW:
+                recent=same_state
+        weights,price_states=price_gate(loss,forecasts,y,recent)
         known=recent_matured(np.r_[ci,test],n-1,h)
         prob,probability_state=probability_gate(y,raw,historical_base,known,h,pr,baseline)
         center=fused(pl,weights)
@@ -220,10 +261,18 @@ def _study(symbol,b,bm,h,research=None):
         snapshot=dict(as_of=b[-1][0],target=targets[-1],return_log=ret,price=anchor*math.exp(ret),anchor=anchor,
             probability=float(prob[0]),baseline_probability=baseline,lo=anchor*math.exp(low[0]),hi=anchor*math.exp(high[0]),
             probability_gate=probability_state,price_gate=price_states,
+            weights=weights,
             m00=dict(return_log=0.,price=anchor,probability=baseline,
                      lo=anchor*math.exp(reference_lo[0]),hi=anchor*math.exp(reference_hi[0])),
             model_returns={k:loc(v[0]) for k,v in pl.items()},
             regime=('高波动' if x[-1,4]>np.median(x[train,4])*1.35 else '常态波动')+' / '+('偏强' if x[-1,2]>.04 else '偏弱' if x[-1,2]<-.04 else '区间'))
+        if recipe and np.isfinite(pl[shadow_code][0]) and np.isfinite(shadow[known]).sum()>=MIN_REVIEW:
+            alternative=pl[shadow_code]*shadow_fraction
+            s_lo,s_hi=interval_bounds(y,shadow,scale,known,alternative,scale[-1])
+            snapshot['candidate_shadow']=dict(as_of=b[-1][0],target=targets[-1],return_log=float(alternative[0]),
+                price=anchor*math.exp(alternative[0]),anchor=anchor,probability=float(prob[0]),
+                lo=anchor*math.exp(s_lo[0]),hi=anchor*math.exp(s_hi[0]),
+                weights=recipe['weights'],recipe=recipe['fingerprint'])
     final_base=metrics['M00']['mae']; final_model=metrics['M04-F']['mae']; improvement=(final_base-final_model)/max(final_base,1e-9)
     # One retrospective holdout is not production approval.
     signals=[dict(id=k,name=n,state=('待对接' if k=='macro' and not len(bm) else s),method=('缺少同市场指数' if k=='macro' and not len(bm) else d)) for k,n,s,d in SIGNALS]
@@ -236,8 +285,14 @@ def _study(symbol,b,bm,h,research=None):
     if research is not None and research['manifest']['mode']=='verified-ai' and np.isfinite(matrix[test,-1]).sum()<28:
         raise ValueError('审核通过的 AI 情报在留出期覆盖不足，暂不发布对照成绩。')
     status='参考线持平' if all(item['weights']=={'M00':1.} for item in gates) else '留出改善 · 仍属研究' if improvement>.01 else '未优于基准'
-    detail={} if research is None else dict(mode=research['manifest']['mode'], feature_coverage=research['coverage'],
-        research_manifest=research['manifest'],research_hash=research['fingerprint'], risk_candidate=risk_experiment(a,y,ci,test,blend,h))
+    detail={} if research is None else dict(mode='market-state' if use_regime else research['manifest']['mode'],
+        feature_coverage={key:int(np.isfinite(matrix[:,i]).sum()) for i,key in enumerate(research['coverage'])},
+        research_manifest=research['manifest'],research_hash=research['fingerprint'],
+        risk_candidate={'status':'separate_research'} if recipe else risk_experiment(a,y,ci,test,blend,h))
+    if recipe:
+        metrics['fixed_candidate']=calc_metrics(y[test],shadow[test],price[test],np.asarray(probs),np.asarray(shadow_lo),np.asarray(shadow_hi))
+        detail.update(recipe=recipe,training_end=training_end,cohort=research.get('cohort'),
+                      premarket_training_rows=int(np.isfinite(matrix[train,5]).sum()))
     return dict(symbol=symbol,horizon=h,version=VERSION,status=status,
         snapshot=snapshot,metrics=metrics,weights=weights,calibration_losses=loss,signals=signals,names={**NAMES,**candidate_names},
         gate_history=gates,benchmark_quality=quality,

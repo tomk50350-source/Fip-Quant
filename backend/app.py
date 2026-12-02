@@ -13,13 +13,15 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .market import CONFIG, TENCENT_KLINE, instrument_config, normalize_symbol, parse_csv, tencent_china, tencent_etf, utcnow, yahoo_market
-from .network import outbound_client
+from .network import configure_network, outbound_client
 from .quant import study, HORIZONS, VERSION
 from .intelligence import build_router, collect_intelligence, Store
-from .providers import build_provider_router
-from .fundamentals import build_finance_router
+from .providers import ProviderStore, build_provider_router
+from .fundamentals import FilingStore, build_finance_router
 from .research_data import POOLS, load_research
 from .predictions import PredictionArchive
+from .forward_eval import active_cohort, public_cohort, recipe
+from .ai_automation import AgentAutomation
 
 ROOT=Path(__file__).resolve().parents[1]
 DB=Path(os.environ.get('FIP_DB',ROOT/'data'/'fip.sqlite3'))
@@ -64,6 +66,10 @@ with db() as cx:
       snapshot TEXT NOT NULL, bm TEXT NOT NULL, created TEXT NOT NULL, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, kind TEXT NOT NULL, args TEXT NOT NULL, status TEXT NOT NULL, created TEXT NOT NULL,
       finished TEXT, summary TEXT, error TEXT);
+    CREATE TABLE IF NOT EXISTS research_tasks(job TEXT PRIMARY KEY,agent_result TEXT NOT NULL,symbol TEXT NOT NULL,
+      created TEXT NOT NULL,plan TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS research_task_no_update BEFORE UPDATE ON research_tasks BEGIN SELECT RAISE(ABORT,'immutable research task'); END;
+    CREATE TRIGGER IF NOT EXISTS research_task_no_delete BEFORE DELETE ON research_tasks BEGIN SELECT RAISE(ABORT,'immutable research task'); END;
     CREATE TRIGGER IF NOT EXISTS immutable_runs_update BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT,'immutable run'); END;
     CREATE TRIGGER IF NOT EXISTS immutable_runs_delete BEFORE DELETE ON runs BEGIN SELECT RAISE(ABORT,'immutable run'); END;
     ''')
@@ -94,7 +100,11 @@ class SyncInput(BaseModel):
     symbol: str = Field(min_length=1,max_length=20)
 class ResearchInput(SyncInput):
     horizon: Literal[1,3,5,20]
-    mode: Literal['core','no-ai','verified-ai','reconstructed'] = 'core'
+    mode: Literal['core','no-ai','verified-ai','reconstructed','market-state'] = 'core'
+    cohort: str | None = None
+
+class ResearchTaskInput(ResearchInput):
+    agent_result: str = Field(pattern=r'^[a-f0-9]{32}$')
 class CsvInput(SyncInput):
     content: str=Field(min_length=10,max_length=3_000_000)
 class InstrumentInput(BaseModel):
@@ -167,12 +177,13 @@ def fetch_market(symbol,c):
             'source':url,'basis':basis,'benchmark_source':bmu if bm else None,'benchmark_error':benchmark_error,'message':message}
 def run_result(symbol,horizon,primary,bm,material=None):
     run_id=digest([symbol,horizon,VERSION,primary['hash'],bm['hash'] if bm else '',
-                   material['fingerprint'] if material else 'core'])[:18]
+                   material['fingerprint'] if material else 'core',
+                   material.get('recipe') if material else None,material.get('cohort') if material else None])[:18]
     with db() as cx:
         old=cx.execute('SELECT id FROM runs WHERE id=?',(run_id,)).fetchone()
     if old: return {'run_id':run_id,'cached':True,'message':'同一数据快照与模型版本，复用原记录'}
     b=json.loads(primary['bars']); bb=json.loads(bm['bars']) if bm else []
-    result=study(symbol,b,bb,horizon,material)
+    result=study(symbol,b,bb,horizon,material,training_end=material.get('training_end') if material else None)
     result['source']=primary['source']; result['basis']=primary['basis']; result['data_hash']=primary['hash']
     result['benchmark_hash']=bm['hash'] if bm else None
     result['benchmark_source']=bm['source'] if bm else None
@@ -285,14 +296,56 @@ def sync_pool(req:SyncInput):
 
 @app.post('/api/v1/backtests',status_code=202)
 def backtest(req:ResearchInput):
+    return enqueue_research(req)
+
+
+def enqueue_research(req,agent_result=None):
     registered_instrument(req.symbol)
     with db() as cx:
         primary=active(cx,req.symbol,'primary'); bm=active(cx,req.symbol,'benchmark')
         if not primary: raise HTTPException(409,'没有历史日线。请先同步行情或导入 CSV。')
-        material=load_research(cx,req.symbol,json.loads(primary['bars']),req.mode) if req.mode!='core' else None
+        material=None
+        if req.mode!='core':
+            mode='no-ai' if req.mode=='market-state' else req.mode
+            strict=mode!='reconstructed'
+            material=load_research(cx,req.symbol,json.loads(primary['bars']),mode,aligned=strict)
+            if strict:
+                if req.cohort:
+                    cohort=public_cohort(cx.execute('SELECT * FROM forward_cohorts WHERE id=? AND symbol=? AND version=?',
+                                                    (req.cohort,req.symbol,VERSION)).fetchone())
+                    if not cohort: raise HTTPException(404,'找不到当前版本的前瞻批次。')
+                else:
+                    cohort=active_cohort(cx,req.symbol,VERSION)
+                plan=recipe(mode,market_state=req.mode=='market-state')
+                material.update(recipe=plan,allowed_models={plan['model']},cohort=cohort['id'] if cohort else None,
+                                training_end=cohort['train_through'] if cohort else None)
     return queue('backtest',dict(**req.model_dump(),snapshot=primary['hash'],bm=bm['hash'] if bm else '',
-                                 research=material['fingerprint'] if material else None),
+                                 research=material['fingerprint'] if material else None,agent_result=agent_result),
                  lambda:run_result(req.symbol,req.horizon,primary,bm,material))
+
+
+@app.post('/api/v1/experiments/tasks',status_code=202)
+def research_task(req:ResearchTaskInput):
+    with db() as cx:
+        plan=cx.execute("SELECT payload FROM agent_results WHERE id=? AND agent='research' AND symbol=?",
+                        (req.agent_result,req.symbol)).fetchone()
+    if not plan:
+        raise HTTPException(404,'找不到当前标的的研究 Agent 计划。')
+    result=enqueue_research(ResearchInput(**req.model_dump(exclude={'agent_result'})),req.agent_result)
+    with db() as cx:
+        cx.execute('INSERT OR IGNORE INTO research_tasks VALUES(?,?,?,?,?)',
+                   (result['id'],req.agent_result,req.symbol,now(),plan['payload']))
+    return result
+
+
+@app.get('/api/v1/experiments/tasks')
+def research_tasks(symbol:str):
+    registered_instrument(symbol)
+    with db() as cx:
+        rows=cx.execute('''SELECT t.*,j.status,j.finished,j.summary,j.error FROM research_tasks t
+            JOIN jobs j ON t.job=j.id WHERE t.symbol=? ORDER BY t.created DESC LIMIT 20''',(symbol,)).fetchall()
+    return [{**dict(row),'plan':json.loads(row['plan']),'summary':json.loads(row['summary']) if row['summary'] else None}
+            for row in rows]
 @app.get('/api/v1/jobs/{job}')
 def job(job:str):
     with db() as cx: r=cx.execute('SELECT * FROM jobs WHERE id=?',(job,)).fetchone()
@@ -339,16 +392,32 @@ if (ROOT/'dist'/'assets').is_dir():
 def home():
     return FileResponse(ROOT/'dist'/'index.html',headers={'Cache-Control':'no-cache'})
 
+network_settings=configure_network(DB)
+provider_store=ProviderStore(DB)
+agent_automation=AgentAutomation(provider_store,registered_instrument)
+app.include_router(network_settings.router())
+app.include_router(agent_automation.router())
 app.include_router(build_router(DB,instrument_lookup=registered_instrument))
-app.include_router(build_provider_router(DB,registered_instrument))
+app.include_router(build_provider_router(DB,registered_instrument,store=provider_store,local_env=ROOT/'.env.local'))
 app.include_router(build_finance_router(DB,registered_instrument))
 def collect_premarket(symbol,config):
     def client():
         return outbound_client(httpx.Timeout(7,connect=4))
 
-    return collect_intelligence(Store(DB),symbol,config,client,premarket=True)
+    def filings():
+        if symbol not in CONFIG:
+            return [{'source':'fundamentals','category':'filing','status':'unsupported_symbol'}]
+        with client() as connection:
+            report=FilingStore(DB).collect(connection,symbol,premarket=True)
+        return [dict(entry,category='filing') for entry in report['sources']]
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        intel=workers.submit(collect_intelligence,Store(DB),symbol,config,client,premarket=True)
+        finance=workers.submit(filings)
+        return {'sources':intel.result()['sources']+finance.result()}
 
 
 prediction_archive=PredictionArchive(DB,registered_instrument,fetch_market,active,
-                                     collect=collect_premarket,saved_snapshot=snapshot_row)
+                                     collect=collect_premarket,saved_snapshot=snapshot_row,aligned=True,
+                                     automation=agent_automation.run)
 app.include_router(prediction_archive.router())
