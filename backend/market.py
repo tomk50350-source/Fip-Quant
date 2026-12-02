@@ -71,26 +71,33 @@ def yahoo_market(ticker,c,now):
 
 TENCENT_KLINE='https://web.ifzq.gtimg.cn/appstock/app/fqkline/get'
 
-def tencent_etf_urls(as_of):
+def tencent_etf_urls(as_of,ticker='sh510300'):
     end=date.fromisoformat(as_of)
     def years_ago(years):
         try: return end.replace(year=end.year-years)
         except ValueError: return end.replace(year=end.year-years,day=28)
     day=timedelta(days=1)
     windows=[(years_ago(5),years_ago(3)),(years_ago(3)+day,years_ago(1)),(years_ago(1)+day,end)]
-    return [f'{TENCENT_KLINE}?param=sh510300,day,{start},{stop},640,{mode}'
+    return [f'{TENCENT_KLINE}?param={ticker},day,{start},{stop},640,{mode}'
             for start,stop in windows for mode in ('','qfq')]
 
 def tencent_etf(c,now,as_of):
+    return tencent_china('sh510300',c,now,as_of)
+
+
+def tencent_china(ticker,c,now,as_of):
+    if not re.fullmatch(r'(sh|sz)\d{6}',ticker):
+        raise ValueError('腾讯日线标的不支持')
+
     def read(url):
         headers={'User-Agent':'Mozilla/5.0','Referer':'https://gu.qq.com/'}
         result=fetch_json(url,headers)
         if result.get('code')!=0: raise ValueError('腾讯行情基准查询失败')
-        data=result['data']['sh510300']
+        data=result['data'][ticker]
         return data['qfqday' if url.endswith(',qfq') else 'day']
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        parts=list(pool.map(read,tencent_etf_urls(as_of)))
+        parts=list(pool.map(read,tencent_etf_urls(as_of,ticker)))
     adjusted_close={row[0]:row[2] for part in parts[1::2] for row in part}
     cal=calendar(c)
     rows={}

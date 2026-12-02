@@ -25,7 +25,7 @@ ALLOWED = {'ir.bilibili.com', 'static.cninfo.com.cn', 'www.cninfo.com.cn', 'data
 MONEY = r'(-?[\d,]+(?:\.\d+)?)\s*(billion|million|thousand)'
 CN_AMOUNT = r'-?[\d,]+\.\d{2}'
 QUARTERS = {'first': 1, 'second': 2, 'third': 3, 'fourth': 4}
-PARSER_VERSION = '1.1'
+PARSER_VERSION = '1.2'
 
 
 def transfer(client, url, *, form=None, headers=None):
@@ -62,12 +62,13 @@ def parse_bili(text):
         raise ValueError('Unrecognized Bilibili quarterly release')
     identifier = f'{period[2]}Q{QUARTERS[period[1].casefold()]}'
     head = re.sub(r'\s+', ' ', text[:11500])
-    report_date = re.search(r'China,\s*([A-Za-z]+\.?\s+\d{1,2},\s+20\d\d)', head)
+    report_date = re.search(r'Shanghai,\s*(?:China,\s*)?([A-Za-z]+\.?\s+\d{1,2},\s+20\d\d)', head[:1000],re.I)
     reported = None
     if report_date:
         for fmt in ('%B %d, %Y', '%b %d, %Y'):
             try:
-                reported = datetime.strptime(report_date[1].replace('.', ''), fmt).date().isoformat()
+                normalized = re.sub(r'^Sept\b','Sep',report_date[1].replace('.', ''),flags=re.I)
+                reported = datetime.strptime(normalized, fmt).date().isoformat()
                 break
             except ValueError:
                 continue
@@ -136,7 +137,7 @@ def parse_hengtong(text):
     return identifier, f'亨通光电 {period[1]} 年{period[2]}报告', None, metrics
 
 
-def ir_documents(index_content):
+def ir_documents(index_content, limit=3):
     documents = {}
     html = BeautifulSoup(index_content, 'html.parser')
     for anchor in html.find_all('a', href=True):
@@ -148,7 +149,7 @@ def ir_documents(index_content):
             documents[(int(match[2]),QUARTERS[match[1]])] = target.geturl()
     if not documents:
         raise ValueError('Issuer quarterly results index was not recognized')
-    return [documents[key] for key in sorted(documents,reverse=True)[:3]]
+    return [documents[key] for key in sorted(documents,reverse=True)[:limit]]
 
 
 def sec_observations(submissions, companyfacts):
@@ -238,7 +239,8 @@ class FilingStore:
                                 (identifier,symbol,source,url,stamp(),published,json.dumps(payload,ensure_ascii=False))).rowcount
         return {'id':identifier,'period':period,'url':url,'metrics':len(metrics),'inserted':bool(inserted),'sha256':code}
 
-    def collect(self,client,symbol):
+    def collect(self,client,symbol,*,history=False):
+        limit=20 if history else 3
         report=[]
 
         def attempt(source,url,action):
@@ -258,7 +260,7 @@ class FilingStore:
         if symbol=='BILI':
             docs=[]
             def issuer_index():
-                docs.extend(ir_documents(transfer(client,IR_INDEX)))
+                docs.extend(ir_documents(transfer(client,IR_INDEX),limit))
                 return docs
             attempt('bilibili-ir-index',IR_INDEX,issuer_index)
             for url in docs:
@@ -295,16 +297,16 @@ class FilingStore:
             def cn_index():
                 form=cninfo_form()
                 today=date.fromisoformat(form['seDate'].split('~')[1])
-                form.update(pageSize=30,seDate=f'{today-timedelta(days=520)}~{today}',
+                form.update(pageSize=70 if history else 30,seDate=f'{today-timedelta(days=1900 if history else 520)}~{today}',
                             category='category_sjdbg_szsh;category_bndbg_szsh;category_ndbg_szsh;category_yjdbg_szsh;')
                 headers={**HEADERS,'Origin':'https://www.cninfo.com.cn','Referer':CNINFO_COMPANY,
                          'X-Requested-With':'XMLHttpRequest'}
                 raw=transfer(client,CNINFO_QUERY,form=form,headers=headers)
                 filings=parse_feed(raw,symbol,'cninfo','filing','cninfo')
                 latest.extend(row for row in filings if re.search(r'20\d\d年(?:第[一三]季度|半年度|年度)报告$',row.title))
-                return [row.url for row in latest[:3]]
+                return [row.url for row in latest[:limit]]
             attempt('cninfo-index',CNINFO_QUERY,cn_index)
-            for row in latest[:3]:
+            for row in latest[:limit]:
                 attempt('cninfo-pdf',row.url,lambda: [pdf('cninfo-pdf',row.url,parse_hengtong,
                         row.reported_date.isoformat() if row.reported_date else None)])
         with self.store.connect() as db:
@@ -329,6 +331,7 @@ class FilingStore:
 
 
 class FilingSync(BaseModel):
+    history: bool = False
     symbol: Literal['BILI','600487.SH']
 
 
@@ -347,6 +350,6 @@ def build_finance_router(path,find_instrument,client_factory=None):
     @router.post('/fundamentals/sync')
     def collect(request: FilingSync):
         with (client_factory() if client_factory else httpx.Client(timeout=httpx.Timeout(16,connect=7),trust_env=False)) as client:
-            return store.collect(client,request.symbol)
+            return store.collect(client,request.symbol,history=request.history)
 
     return router

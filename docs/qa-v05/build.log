@@ -1,0 +1,13 @@
+
+> fip-quant@1.0.0 build
+> vite build --config vite.config.js
+
+vite v7.2.2 building client environment for production...
+transforming...
+✓ 1586 modules transformed.
+rendering chunks...
+computing gzip size...
+../dist/index.html                   0.50 kB │ gzip:   0.36 kB
+../dist/assets/index-BEbf94o8.css   18.17 kB │ gzip:   5.03 kB
+../dist/assets/index-B7KKRd3h.js   406.21 kB │ gzip: 128.91 kB
+✓ built in 2.22s

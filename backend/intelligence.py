@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from typing import Literal
 from .market import CONFIG
 from .event_quality import collapse_events, stock_relevance
-from .public_feeds import GOV, NPPA, SINA, policy_links
+from .public_feeds import GOV, GOV_ARCHIVE, NPPA, SINA, fed_policy_links, gov_archive_links, policy_links
 
 Category = Literal['news', 'filing', 'policy']
 PROMPT_VERSION = 'fip-event-1'
@@ -106,9 +106,9 @@ def google(query, lang):
     return 'https://news.google.com/rss/search?' + urlencode({'q':query,'hl':hl,'gl':gl,'ceid':ceid})
 
 
-def eastmoney_news(name):
+def eastmoney_news(name, page=1):
     query={'uid':'','keyword':name,'type':['cmsArticleWebOld'],'client':'web','clientType':'web','clientVersion':'curr',
-           'param':{'cmsArticleWebOld':{'searchScope':'default','sort':'time','pageIndex':1,'pageSize':10,
+           'param':{'cmsArticleWebOld':{'searchScope':'default','sort':'time','pageIndex':page,'pageSize':10,
                                         'preTag':'<em>','postTag':'</em>'}}}
     params={'cb':'fip','param':json.dumps(query,separators=(',',':'),ensure_ascii=False)}
     return 'https://search-api-web.eastmoney.com/search/jsonp?'+urlencode(params)
@@ -255,6 +255,13 @@ def parse_feed(raw,symbol,source,category,kind,config=None):
             row=event_row(symbol,source,category,item.get('title',''),item.get('intro','')[:300],
                           item.get('url',''),published,'provider_reported')
             if row: rows.append(row)
+    elif kind in ('fed-archive','gov-archive'):
+        links=fed_policy_links(raw) if kind=='fed-archive' else gov_archive_links(json.loads(raw),symbol)
+        for title,url,reported in links:
+            row=event_row(symbol,source,category,title,'',url,None,'unknown')
+            if row:
+                row.reported_date=reported
+                rows.append(row)
     elif kind=='official-policy':
         for title,url,reported in policy_links(raw,NPPA if source=='nppa-cn' else GOV):
             row=event_row(symbol,source,category,title,'',url,None,'unknown')
@@ -405,9 +412,72 @@ def parse_analysis(text,event):
 
 
 class SyncRequest(BaseModel):
+    history: bool = False
     symbol: str = Field(min_length=1,max_length=20)
 class AnalyzeRequest(Connection):
     event_id: str = Field(pattern=r'^[a-f0-9]{64}$')
+
+
+def safe_error(exc):
+    if isinstance(exc,httpx.HTTPStatusError): return 'Upstream HTTP '+str(exc.response.status_code)
+    if isinstance(exc,httpx.TimeoutException): return 'Upstream timeout'
+    return 'Invalid or unavailable upstream response'
+
+
+def collect_intelligence(store,symbol,config,client_factory,*,history=False,premarket=False):
+    contact=os.getenv('FIP_SEC_CONTACT','').strip()
+
+    def collect(entry):
+        source,category,kind,url=entry
+        headers={'User-Agent':'FIP-Quant-Research/0.3'}
+        if kind=='sec':
+            if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',contact,flags=re.ASCII):
+                return {'source':source,'url':url,'status':'skipped','reason':'Set FIP_SEC_CONTACT to a valid contact email first.'}
+            headers['User-Agent']='FIP Quant research '+contact
+        form=None
+        if kind=='cninfo':
+            headers.update({'User-Agent':'Mozilla/5.0','Referer':CNINFO_COMPANY,
+                            'Origin':'https://www.cninfo.com.cn','X-Requested-With':'XMLHttpRequest'})
+            form=cninfo_form()
+        elif kind=='eastmoney':
+            headers.update({'User-Agent':'Mozilla/5.0','Referer':'https://so.eastmoney.com/'})
+        status=None
+        attempts=2 if not premarket and kind in ('eastmoney','sina','official-policy') else 1
+        for attempt in range(1,attempts+1):
+            status=None
+            try:
+                with c.stream('POST' if form else 'GET',url,data=form,headers=headers,follow_redirects=False) as response:
+                    status=response.status_code
+                    response.raise_for_status()
+                    rows=parse_feed(read_bounded(response),symbol,source,category,kind,config)
+                received=len(rows)
+                if category=='news' or (category=='filing' and kind=='rss'):
+                    rows=[row for row in rows if stock_relevance(symbol,config['name'],row.title,row.summary)]
+                return {'source':source,'url':url,'status':'ok','http_status':status,'received':received,'relevant':len(rows),
+                        'inserted':store.add(rows),'attempts':attempt}
+            except Exception as exc:
+                if attempt==attempts or (not isinstance(exc,httpx.RequestError) and status not in (502,503,504)):
+                    return {'source':source,'url':url,'status':'failed','http_status':status,'reason':safe_error(exc),'attempts':attempt}
+
+    entries=sources(symbol,config)
+    if premarket:
+        entries=[entry for entry in entries if entry[2] in ('eastmoney','cninfo','sec','sina','official-policy') or entry[0]=='fed']
+    if history:
+        name,_=search_identity(symbol,config['name'])
+        entries.extend(('eastmoney-news','news','eastmoney',eastmoney_news(name,page)) for page in range(2,7))
+        year=date.today().year
+        entries.extend(('fed','policy','fed-archive',f'https://www.federalreserve.gov/newsevents/pressreleases/{y}-press.htm')
+                       for y in range(year-5,year+1))
+        if symbol=='BILI':
+            entries.extend(('nppa-cn','policy','official-policy',NPPA+f'index_{page}.html') for page in range(1,5))
+        if symbol in CONFIG:
+            entries.append(('gov-cn','policy','gov-archive',GOV_ARCHIVE))
+    with client_factory() as c, ThreadPoolExecutor(max_workers=6 if history else 4) as executor:
+        report=list(executor.map(collect,entries))
+    with store.connect() as connection:
+        connection.execute('INSERT INTO intel_sync_log(symbol,collected_at,result) VALUES(?,?,?)',
+                           (symbol,stamp(),json.dumps(report)))
+    return {'symbol':symbol,'sources':report,'warning':'Free sources may be incomplete; no successful source implies no new data, not no events.'}
 
 
 def build_router(path, client_factory=None, instrument_lookup=None):
@@ -417,53 +487,9 @@ def build_router(path, client_factory=None, instrument_lookup=None):
         if not config: raise HTTPException(404,'请先将股票添加到关注列表。')
         return config
     def client(): return client_factory() if client_factory else httpx.Client(timeout=httpx.Timeout(15,connect=7),follow_redirects=False,trust_env=False)
-    def safe_error(exc):
-        if isinstance(exc,httpx.HTTPStatusError): return 'Upstream HTTP '+str(exc.response.status_code)
-        if isinstance(exc,httpx.TimeoutException): return 'Upstream timeout'
-        return 'Invalid or unavailable upstream response'
     @r.post('/api/v1/intel/sync')
     def sync(body:SyncRequest):
-        config=instrument(body.symbol)
-        contact=os.getenv('FIP_SEC_CONTACT','').strip()
-
-        def collect(entry):
-            source,category,kind,url=entry
-            headers={'User-Agent':'FIP-Quant-Research/0.3'}
-            if kind=='sec':
-                if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',contact,flags=re.ASCII):
-                    return {'source':source,'status':'skipped','reason':'Set FIP_SEC_CONTACT to a valid contact email first.'}
-                headers['User-Agent']='FIP Quant research '+contact
-            form=None
-            if kind=='cninfo':
-                headers.update({'User-Agent':'Mozilla/5.0','Referer':CNINFO_COMPANY,
-                                'Origin':'https://www.cninfo.com.cn','X-Requested-With':'XMLHttpRequest'})
-                form=cninfo_form()
-            elif kind=='eastmoney':
-                headers.update({'User-Agent':'Mozilla/5.0','Referer':'https://so.eastmoney.com/'})
-            status=None
-            attempts=2 if kind in ('eastmoney','sina','official-policy') else 1
-            for attempt in range(1,attempts+1):
-                status=None
-                try:
-                    with c.stream('POST' if form else 'GET',url,data=form,headers=headers,follow_redirects=False) as response:
-                        status=response.status_code
-                        response.raise_for_status()
-                        rows=parse_feed(read_bounded(response),body.symbol,source,category,kind,config)
-                    received=len(rows)
-                    if category=='news' or (category=='filing' and kind=='rss'):
-                        rows=[row for row in rows if stock_relevance(body.symbol,config['name'],row.title,row.summary)]
-                    return {'source':source,'status':'ok','http_status':status,'received':received,'relevant':len(rows),
-                            'inserted':store.add(rows),'attempts':attempt}
-                except Exception as exc:
-                    if attempt==attempts or (not isinstance(exc,httpx.RequestError) and status not in (502,503,504)):
-                        return {'source':source,'status':'failed','http_status':status,'reason':safe_error(exc),'attempts':attempt}
-
-        with client() as c, ThreadPoolExecutor(max_workers=4) as executor:
-            report=list(executor.map(collect,sources(body.symbol,config)))
-        with store.connect() as connection:
-            connection.execute('INSERT INTO intel_sync_log(symbol,collected_at,result) VALUES(?,?,?)',
-                               (body.symbol,stamp(),json.dumps(report)))
-        return {'symbol':body.symbol,'sources':report,'warning':'Free sources may be incomplete; no successful source implies no new data, not no events.'}
+        return collect_intelligence(store,body.symbol,instrument(body.symbol),client,history=body.history)
     @r.get('/api/v1/intel/events')
     def events(symbol:str,cutoff:str|None=None,limit:int=Query(100,ge=1,le=300),category:Category|None=None):
         instrument(symbol)

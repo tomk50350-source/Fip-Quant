@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -11,9 +12,9 @@ from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from .market import CONFIG, TENCENT_KLINE, instrument_config, normalize_symbol, parse_csv, tencent_etf, utcnow, yahoo_market
+from .market import CONFIG, TENCENT_KLINE, instrument_config, normalize_symbol, parse_csv, tencent_china, tencent_etf, utcnow, yahoo_market
 from .quant import study, HORIZONS, VERSION
-from .intelligence import build_router
+from .intelligence import build_router, collect_intelligence, Store
 from .providers import build_provider_router
 from .fundamentals import build_finance_router
 from .research_data import POOLS, load_research
@@ -92,7 +93,7 @@ class SyncInput(BaseModel):
     symbol: str = Field(min_length=1,max_length=20)
 class ResearchInput(SyncInput):
     horizon: Literal[1,3,5,20]
-    mode: Literal['core','no-ai','verified-ai'] = 'core'
+    mode: Literal['core','no-ai','verified-ai','reconstructed'] = 'core'
 class CsvInput(SyncInput):
     content: str=Field(min_length=10,max_length=3_000_000)
 class InstrumentInput(BaseModel):
@@ -121,28 +122,48 @@ def save_data(cx,symbol,role,source,basis,bars):
     cx.execute('INSERT OR IGNORE INTO dataset VALUES (?,?,?,?,?,?,?)',(symbol,role,h,now(),source,basis,canonical(bars)))
     cx.execute('INSERT INTO active VALUES (?,?,?) ON CONFLICT(symbol,role) DO UPDATE SET hash=excluded.hash',(symbol,role,h))
     return h
+
+
+def free_market(config,captured):
+    try:
+        url,bars=yahoo_market(config['ticker'],config,captured)
+        return url,'vendor_adjusted',bars
+    except (httpx.RequestError,httpx.HTTPStatusError,ValueError,KeyError,TypeError,IndexError):
+        if config['region']!='CN' or not config['ticker'].endswith(('.SS','.SZ')):
+            raise
+    code,exchange=config['ticker'].split('.')
+    ticker=('sh' if exchange=='SS' else 'sz')+code
+    url=TENCENT_KLINE+'?param='+ticker
+    as_of=captured.astimezone(ZoneInfo(config['tz'])).date().isoformat()
+    return url,'tencent_forward_adjusted',tencent_china(ticker,config,captured,as_of)
+
+
 def fetch_market(symbol,c):
     captured=utcnow()
-    url,main=yahoo_market(c['ticker'],c,captured)
+    url,basis,main=free_market(c,captured)
     bmu=None; bm=None; benchmark_error=None; bm_basis='vendor_adjusted'
     try: bmu,bm=yahoo_market(c['benchmark'],c,captured)
     except httpx.HTTPStatusError as err: benchmark_error=f'上游 HTTP {err.response.status_code}'
     except (httpx.RequestError, ValueError, KeyError, TypeError, IndexError):
         benchmark_error='连接失败或返回了无法使用的数据'
-    if bm is None and c['region']=='CN':
+    if c['region']=='CN' and (not bm or bm[-1][0]<main[-1][0]):
         try:
-            bm=tencent_etf(c,captured,main[-1][0])
-            bmu=TENCENT_KLINE; bm_basis='tencent_forward_adjusted'; benchmark_error=None
+            other=tencent_etf(c,captured,main[-1][0])
+            if not bm or other[-1][0]>bm[-1][0]:
+                bm=other
+                bmu=TENCENT_KLINE; bm_basis='tencent_forward_adjusted'; benchmark_error=None
         except (httpx.RequestError, httpx.HTTPStatusError, ValueError, KeyError, TypeError, IndexError):
-            benchmark_error+='；腾讯行情基准也未能同步'
+            benchmark_error=(benchmark_error+'；' if benchmark_error else '')+'腾讯行情基准未能同步'
     with db() as cx:
-        save_data(cx,symbol,'primary',url,'vendor_adjusted',main)
-        if bm: save_data(cx,symbol,'benchmark',bmu,bm_basis,bm)
+        save_data(cx,symbol,'primary',url,basis,main)
+        previous=active(cx,symbol,'benchmark')
+        if bm and (not previous or bm[-1][0]>=json.loads(previous['bars'])[-1][0]):
+            save_data(cx,symbol,'benchmark',bmu,bm_basis,bm)
     message='已保存日线，历史研究仍须单独运行'
     if benchmark_error:
         message+=f'。基准同步失败（{benchmark_error}），旧基准如有则继续保留。'
     return {'rows':len(main),'last_date':main[-1][0],'benchmark':len(bm or []),
-            'benchmark_source':bmu if bm else None,'benchmark_error':benchmark_error,'message':message}
+            'source':url,'basis':basis,'benchmark_source':bmu if bm else None,'benchmark_error':benchmark_error,'message':message}
 def run_result(symbol,horizon,primary,bm,material=None):
     run_id=digest([symbol,horizon,VERSION,primary['hash'],bm['hash'] if bm else '',
                    material['fingerprint'] if material else 'core'])[:18]
@@ -237,8 +258,8 @@ def sync_peers(region):
     for stock in POOLS[region]:
         config=instrument_config(stock)
         try:
-            url,bars=yahoo_market(config['ticker'],config,captured)
-            with db() as cx: fingerprint=save_data(cx,stock,'peer',url,'vendor_adjusted',bars)
+            url,basis,bars=free_market(config,captured)
+            with db() as cx: fingerprint=save_data(cx,stock,'peer',url,basis,bars)
             counts.append(dict(symbol=stock,status='ok',rows=len(bars),last_date=bars[-1][0],fingerprint=fingerprint,source=url))
         except httpx.HTTPStatusError as error:
             counts.append(dict(symbol=stock,status='failed',http_status=error.response.status_code))
@@ -320,5 +341,13 @@ def home():
 app.include_router(build_router(DB,instrument_lookup=registered_instrument))
 app.include_router(build_provider_router(DB,registered_instrument))
 app.include_router(build_finance_router(DB,registered_instrument))
-prediction_archive=PredictionArchive(DB,registered_instrument,fetch_market,active)
+def collect_premarket(symbol,config):
+    def client():
+        return httpx.Client(timeout=httpx.Timeout(7,connect=4),follow_redirects=False,trust_env=False)
+
+    return collect_intelligence(Store(DB),symbol,config,client,premarket=True)
+
+
+prediction_archive=PredictionArchive(DB,registered_instrument,fetch_market,active,
+                                     collect=collect_premarket,saved_snapshot=snapshot_row)
 app.include_router(prediction_archive.router())

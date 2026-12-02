@@ -11,7 +11,7 @@ from .market import calendar, instrument_config, next_sessions
 from .model_validation import interval_bounds, price_gate, probability_gate, recent_matured
 from .research_candidates import available_candidates, candidate_predictions, garch_volatility
 
-VERSION='1.0.3-pit'
+VERSION='1.0.4-pit'
 HORIZONS=(1,3,5,20)
 NAMES={'M00':'随机游走','M01':'量价 · Elastic Net','M02':'市场联动 · Ridge','M04-T':'梯度提升树','M04-F':'校准权重融合'}
 SIGNALS=[
@@ -44,6 +44,7 @@ def reg(code):
     return HistGradientBoostingRegressor(max_iter=62,max_leaf_nodes=7,min_samples_leaf=28,learning_rate=.06,l2_regularization=2,random_state=18)
 def fit_predict(x,y,tr,indices,codes,h,candidate_context=None):
     ans={'M00':np.zeros(len(indices))}
+    market_features=x[:,9:12]
     for key in codes:
         if key=='M00': continue
         if key in ('M05-LGB','M05-CB'):
@@ -52,11 +53,11 @@ def fit_predict(x,y,tr,indices,codes,h,candidate_context=None):
             continue
         # Select the tree's feature schema from training data only. HistGradientBoosting
         # supports missing values at inference; later rows must not select today's schema.
-        end=9 if key=='M01' else (12 if key=='M02' or np.isfinite(x[tr,9:]).all() else 9)
+        end=9 if key=='M01' else (12 if key=='M02' or np.isfinite(market_features[tr]).all() else 9)
         if key=='M02':
-            sub=tr[np.isfinite(x[tr,9:]).all(axis=1)]
+            sub=tr[np.isfinite(market_features[tr]).all(axis=1)]
             z=np.full(len(indices),np.nan)
-            ok=np.isfinite(x[indices,9:]).all(axis=1)
+            ok=np.isfinite(market_features[indices]).all(axis=1)
             if len(sub)>=110 and any(ok):
                 z[ok]=reg(key).fit(x[sub,:end],y[sub]).predict(x[indices[ok],:end])
             ans[key]=z
@@ -165,6 +166,9 @@ def _study(symbol,b,bm,h,research=None):
             raise ValueError('审核通过且按时点可用的 AI 情报样本不足，暂不生成对照成绩。')
         x=np.c_[x,matrix]
         candidate_names=available_candidates()
+        if research.get('allowed_models') is not None:
+            candidate_names={key:name for key,name in candidate_names.items() if key in research['allowed_models']}
+            codes=['M00']
         if not candidate_names:
             raise ValueError('请先安装 requirements-research.txt 中的候选模型依赖。')
         codes.extend(candidate_names)
@@ -211,10 +215,13 @@ def _study(symbol,b,bm,h,research=None):
         prob,probability_state=probability_gate(y,raw,historical_base,known,h,pr,baseline)
         center=fused(pl,weights)
         low,high=interval_bounds(y,blend,scale,known,center,scale[-1])
+        reference_lo,reference_hi=interval_bounds(y,forecasts['M00'],scale,known,np.zeros(1),scale[-1])
         ret=float(center[0]); anchor=float(price[-1])
         snapshot=dict(as_of=b[-1][0],target=targets[-1],return_log=ret,price=anchor*math.exp(ret),anchor=anchor,
             probability=float(prob[0]),baseline_probability=baseline,lo=anchor*math.exp(low[0]),hi=anchor*math.exp(high[0]),
             probability_gate=probability_state,price_gate=price_states,
+            m00=dict(return_log=0.,price=anchor,probability=baseline,
+                     lo=anchor*math.exp(reference_lo[0]),hi=anchor*math.exp(reference_hi[0])),
             model_returns={k:loc(v[0]) for k,v in pl.items()},
             regime=('高波动' if x[-1,4]>np.median(x[train,4])*1.35 else '常态波动')+' / '+('偏强' if x[-1,2]>.04 else '偏弱' if x[-1,2]<-.04 else '区间'))
     final_base=metrics['M00']['mae']; final_model=metrics['M04-F']['mae']; improvement=(final_base-final_model)/max(final_base,1e-9)
