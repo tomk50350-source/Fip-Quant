@@ -24,6 +24,8 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from typing import Literal
 from .market import CONFIG
+from .event_quality import collapse_events, stock_relevance
+from .public_feeds import GOV, NPPA, SINA, policy_links
 
 Category = Literal['news', 'filing', 'policy']
 PROMPT_VERSION = 'fip-event-1'
@@ -116,6 +118,8 @@ def sources(symbol, config=None):
     if symbol == 'BILI':
         terms = '(Bilibili OR 哔哩哔哩)'
         return [
+            ('gov-cn','policy','official-policy',GOV),
+            ('nppa-cn','policy','official-policy',NPPA),
             ('eastmoney-news','news','eastmoney',eastmoney_news('哔哩哔哩')),
             ('google-en','news','rss',google('Bilibili stock advertising gaming when:7d','en')),
             ('google-zh','news','rss',google('哔哩哔哩 财报 游戏 广告 when:7d','zh')),
@@ -124,6 +128,8 @@ def sources(symbol, config=None):
             ('fed','policy','rss','https://www.federalreserve.gov/feeds/press_monetary.xml'),
             ('google-policy-cn','policy','rss',google('游戏 版号 监管 (site:nppa.gov.cn OR site:gov.cn) when:30d','zh'))]
     if symbol=='600487.SH': return [
+        ('gov-cn','policy','official-policy',GOV),
+        ('sina-news','news','sina',SINA),
         ('cninfo','filing','cninfo',CNINFO_QUERY),
         ('eastmoney-news','news','eastmoney',eastmoney_news('亨通光电')),
         ('google-zh','news','rss',google('亨通光电 光通信 海缆 when:7d','zh')),
@@ -138,6 +144,7 @@ def sources(symbol, config=None):
     term='"'+name+'"'
     filing_sites='(site:sse.com.cn OR site:szse.cn OR site:bse.cn OR site:cninfo.com.cn)' if china else 'site:sec.gov'
     return [
+        *([('gov-cn','policy','official-policy',GOV),('sina-news','news','sina',SINA)] if china else []),
         ('eastmoney-news','news','eastmoney',eastmoney_news(name)),
         ('google-'+lang,'news','rss',google(term+(' 股票' if china else ' stock')+' when:7d',lang)),
         ('google-filings','filing','rss',google(term+' '+filing_sites+' when:30d',lang)),
@@ -241,6 +248,19 @@ def parse_feed(raw,symbol,source,category,kind,config=None):
             except (KeyError, ValueError, TypeError): published=None
             row=event_row(symbol,source,category,title,summary[:300],u._replace(scheme='https').geturl(),published,'provider_reported')
             if row: rows.append(row)
+    elif kind=='sina':
+        for item in json.loads(raw)['result']['data'][:20]:
+            try: published=stamp(datetime.fromtimestamp(int(item['ctime']),timezone.utc))
+            except (KeyError, ValueError, OverflowError, TypeError): published=None
+            row=event_row(symbol,source,category,item.get('title',''),item.get('intro','')[:300],
+                          item.get('url',''),published,'provider_reported')
+            if row: rows.append(row)
+    elif kind=='official-policy':
+        for title,url,reported in policy_links(raw,NPPA if source=='nppa-cn' else GOV):
+            row=event_row(symbol,source,category,title,'',url,None,'unknown')
+            if row:
+                row.reported_date=reported
+                rows.append(row)
     else: raise ValueError('Unknown source parser')
     return rows
 
@@ -258,6 +278,8 @@ class Store:
             protocol TEXT NOT NULL,prompt_version TEXT NOT NULL,created_at TEXT NOT NULL,payload TEXT NOT NULL,
             FOREIGN KEY(event_id) REFERENCES intel_events(id));
             CREATE INDEX IF NOT EXISTS intel_analysis_lookup ON intel_analyses(event_id,created_at);
+            CREATE TABLE IF NOT EXISTS intel_sync_log(
+                id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, collected_at TEXT NOT NULL, result TEXT NOT NULL);
             CREATE TRIGGER IF NOT EXISTS intel_event_no_update BEFORE UPDATE ON intel_events BEGIN SELECT RAISE(ABORT,'immutable event'); END;
             CREATE TRIGGER IF NOT EXISTS intel_event_no_delete BEFORE DELETE ON intel_events BEGIN SELECT RAISE(ABORT,'immutable event'); END;
             CREATE TRIGGER IF NOT EXISTS intel_analysis_no_update BEFORE UPDATE ON intel_analyses BEGIN SELECT RAISE(ABORT,'immutable analysis'); END;
@@ -289,8 +311,9 @@ class Store:
                 AND (? IS NULL OR json_extract(payload,'$.category')=?))
             SELECT * FROM visible WHERE rn=1 AND (NOT ? OR published_at IS NOT NULL)
             ORDER BY COALESCE(published_at,json_extract(payload,'$.reported_date'),captured_at) DESC,captured_at DESC,id LIMIT ?''',
-            (symbol,cutoff,cutoff,category,category,dated_only,limit)).fetchall()
-        return [dict(id=r['id'],captured_at=r['captured_at'],**json.loads(r['payload'])) for r in rows]
+            (symbol,cutoff,cutoff,category,category,dated_only,min(limit*4,2000))).fetchall()
+        observed=[dict(id=r['id'],captured_at=r['captured_at'],**json.loads(r['payload'])) for r in rows]
+        return collapse_events(observed)[:limit]
     def get(self,eid):
         with self.connect() as c: r=c.execute('SELECT * FROM intel_events WHERE id=?',(eid,)).fetchone()
         if r is None: raise KeyError(eid)
@@ -312,10 +335,12 @@ class Store:
         selected=[]
         with self.connect() as c:
             for e in events:
-                r=c.execute('SELECT * FROM intel_analyses WHERE event_id=? AND created_at<=? ORDER BY created_at DESC,id DESC LIMIT 1',(e['id'],cutoff)).fetchone()
+                placeholders=','.join('?' for _ in e['event_ids'])
+                r=c.execute(f'SELECT * FROM intel_analyses WHERE event_id IN ({placeholders}) AND created_at<=? ORDER BY created_at DESC,id DESC LIMIT 1',
+                            (*e['event_ids'],cutoff)).fetchone()
                 if r: selected.append((e,json.loads(r['payload']),r['id']))
         # Do not treat missing coverage as neutral; do not infer price impact.
-        return {'symbol':symbol,'cutoff':cutoff,'event_count':len(events),'analyzed_count':len(selected),'sentiment_mean':(sum({'positive':1,'negative':-1,'neutral':0,'uncertain':0}[p['direction']]*p['relevance']*p['magnitude'] for _,p,_ in selected)/len(selected)) if selected else None,'analysis_ids':[a for _,_,a in selected],'status':'research_only','warning':'Uncalibrated diagnostics; source coverage and cross-source duplicate events are not guaranteed. Not used for predictions.'}
+        return {'symbol':symbol,'cutoff':cutoff,'event_count':len(events),'analyzed_count':len(selected),'sentiment_mean':(sum({'positive':1,'negative':-1,'neutral':0,'uncertain':0}[p['direction']]*p['relevance']*p['magnitude'] for _,p,_ in selected)/len(selected)) if selected else None,'analysis_ids':[a for _,_,a in selected],'status':'research_only','warning':'Uncalibrated diagnostics. Cross-source matches are heuristic and preserve originals.'}
 
 
 def normalized_url(base):
@@ -416,17 +441,28 @@ def build_router(path, client_factory=None, instrument_lookup=None):
             elif kind=='eastmoney':
                 headers.update({'User-Agent':'Mozilla/5.0','Referer':'https://so.eastmoney.com/'})
             status=None
-            try:
-                with c.stream('POST' if form else 'GET',url,data=form,headers=headers,follow_redirects=False) as response:
-                    status=response.status_code
-                    response.raise_for_status()
-                    rows=parse_feed(read_bounded(response),body.symbol,source,category,kind,config)
-                return {'source':source,'status':'ok','http_status':status,'received':len(rows),'inserted':store.add(rows)}
-            except Exception as exc:
-                return {'source':source,'status':'failed','http_status':status,'reason':safe_error(exc)}
+            attempts=2 if kind in ('eastmoney','sina','official-policy') else 1
+            for attempt in range(1,attempts+1):
+                status=None
+                try:
+                    with c.stream('POST' if form else 'GET',url,data=form,headers=headers,follow_redirects=False) as response:
+                        status=response.status_code
+                        response.raise_for_status()
+                        rows=parse_feed(read_bounded(response),body.symbol,source,category,kind,config)
+                    received=len(rows)
+                    if category=='news' or (category=='filing' and kind=='rss'):
+                        rows=[row for row in rows if stock_relevance(body.symbol,config['name'],row.title,row.summary)]
+                    return {'source':source,'status':'ok','http_status':status,'received':received,'relevant':len(rows),
+                            'inserted':store.add(rows),'attempts':attempt}
+                except Exception as exc:
+                    if attempt==attempts or (not isinstance(exc,httpx.RequestError) and status not in (502,503,504)):
+                        return {'source':source,'status':'failed','http_status':status,'reason':safe_error(exc),'attempts':attempt}
 
         with client() as c, ThreadPoolExecutor(max_workers=4) as executor:
             report=list(executor.map(collect,sources(body.symbol,config)))
+        with store.connect() as connection:
+            connection.execute('INSERT INTO intel_sync_log(symbol,collected_at,result) VALUES(?,?,?)',
+                               (body.symbol,stamp(),json.dumps(report)))
         return {'symbol':body.symbol,'sources':report,'warning':'Free sources may be incomplete; no successful source implies no new data, not no events.'}
     @r.get('/api/v1/intel/events')
     def events(symbol:str,cutoff:str|None=None,limit:int=Query(100,ge=1,le=300),category:Category|None=None):

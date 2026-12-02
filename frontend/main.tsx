@@ -7,6 +7,7 @@ import {api} from './api';
 import {GatewaySettings, MarketIntel, newProfile, type Profile} from './intelligence';
 import './style.css';
 import {AddInstrumentDialog, Watchlist, type Instrument} from './watchlist';
+import {DailyForecastPanel, FilingPanel, PersistentGatewaySettings, ResearchWorkbench} from './v04';
 
 const pages=[['预测中心',ChartNoAxesCombined],['市场情报',Radio],['历史验证',History],['模型实验室',FlaskConical],['系统设置',Settings2]] as const;
 const modes=[1,3,5,20];
@@ -71,7 +72,7 @@ function App(){
   api('/instruments').then(x=>active&&setList(x)).catch(e=>active&&setError(e.message));
   return()=>{active=false};
  },[tick]);
- useEffect(()=>{if(!symbol)return;let active=true;setView(null);
+ useEffect(()=>{if(!symbol)return;let active=true;
   Promise.all([api('/market/'+symbol),api('/research/'+symbol+'/'+h),api('/experiments?symbol='+symbol)])
    .then(([d,r,a])=>{if(active){setData(d);setResearch(r.result?{...r.result,stale:r.stale}:null);setRuns(a);}})
    .catch(e=>active&&setError(e.message));
@@ -101,7 +102,7 @@ function App(){
    for(let i=0;i<180;i++){
     const v=await api('/jobs/'+id);
     if(v.status==='failed')throw new Error(v.error);
-    if(v.status==='done'){setNotice(v.summary?.message||'任务已完成');setTick(t=>t+1);return;}
+    if(v.status==='done'){setView(null);setNotice(v.summary?.message||'任务已完成');setTick(t=>t+1);return;}
     await new Promise(r=>setTimeout(r,650));
    }
    throw new Error('任务仍在后台，请刷新检查运行结果。');
@@ -112,12 +113,12 @@ function App(){
   setError('');setNotice('');setBusy('import');
   try{if(f.size>3_000_000)throw new Error('CSV 最大 3 MB');
    const out=await api('/import',{symbol,content:await f.text()});
-   setTick(t=>t+1);setNotice('已导入 '+out.rows+' 条日线 · 截至 '+out.last_date);
+   setView(null);setTick(t=>t+1);setNotice('已导入 '+out.rows+' 条日线 · 截至 '+out.last_date);
   }catch(e:any){setError(e.message)}finally{setBusy('');if(file.current)file.current.value=''}
  }
  const buttons=<><button className="ghost" disabled={!!busy} onClick={()=>action('sync')}><RefreshCcw size={15} className={busy==='sync'?'spin':''}/> {busy==='sync'?'同步中':'同步行情'}</button><button className="primary" disabled={!!busy} onClick={()=>action('backtest')}><Activity size={17} className={busy==='backtest'?'pulse':''}/> {busy==='backtest'?'回测中':'运行回测'}</button></>;
  const span=(n:number)=>n+' 日';
- function changeH(n:number){setError('');setNotice('');setH(n);}
+ function changeH(n:number){setError('');setNotice('');setView(null);setH(n);}
  function horizon(){return <div className="seg" aria-label="研究周期">{modes.map(n=><button key={n} aria-pressed={n===h} disabled={!!busy} onClick={()=>changeH(n)}>{span(n)}</button>)}</div>}
  if(!m) return <main className="content"><h1>FIP Quant</h1>{error?<><p role="alert">{error}</p><button className="ghost" onClick={()=>{setError('');setTick(t=>t+1)}}>重新读取</button></>:<p role="status">读取关注标的…</p>}</main>;
  const publicLinks=[
@@ -146,7 +147,7 @@ function App(){
     <div className="kpis">
      <Kpi label="最近收盘" val={yen(m.currency,last?.[4])} foot={delta===null?'等待行情':<span className={feel}>{delta>=0?<ArrowUpRight size={12}/>:<ArrowDownRight size={12}/>} {signed(delta)} <span className="muted">较前收</span></span>} icon={CircleDot}/>
      <Kpi label="模型参考价" val={yen(m.currency,s?.price)} foot={s?'目标交易日 '+s.target:'运行回测后计算'} icon={ChartNoAxesCombined} accent/>
-     <Kpi label="上涨概率" val={pct(s?.probability,1)} foot={s?'训练基率 '+pct(s.baseline_probability,1):'不由语言模型编造'} icon={Activity}/>
+     <Kpi label="上涨概率" val={pct(s?.probability,1)} foot={s?.probability_gate&&s.probability_gate.status!=='active'?'已降级至历史基率':s?'训练基率 '+pct(s.baseline_probability,1):'等待回测'} icon={Activity}/>
      <Kpi label="80% 名义区间" val={s?fixed(s.lo)+' – '+fixed(s.hi):'—'} foot={f?'留出实测覆盖 '+pct(f.interval_coverage,1):'基于历史误差校准'} icon={Layers} compact/>
     </div>
     <div className="two">
@@ -159,12 +160,13 @@ function App(){
     <div className="note"><ShieldCheck size={16}/><span>{s?'依据 '+s.as_of+' 收盘快照。'+current.label+'。':'研究结果不是实时预测或买卖建议。尚未运行的模型不显示分数。'}</span></div>
    </>}
    {page===1&&<>
+    <FilingPanel key={symbol} symbol={m.symbol}/>
     <MarketIntel key={symbol} symbol={m.symbol} profiles={profiles} openSettings={()=>setPage(4)}/>
     <section className="panel stand"><div className="panelTop"><div><h2>公开来源入口</h2></div><Radio size={19}/></div>
      {publicLinks.map(([name,url,source])=><a key={name} className="sourceRow" href={url} target="_blank" rel="noreferrer"><Radio size={17}/><b>{name}</b><span>{source}</span><ArrowUpRight size={16}/></a>)}
     </section>
    </>}
-   {page===2&&<><div className="strip"><div className="label"><span className="dot violet"/> 样本外回测 {view&&<span className="tag">旧快照 {sh(view.run_id)}</span>}</div>{horizon()}</div>
+   {page===2&&<><div className="strip"><div className="label"><span className="dot violet"/> 样本外回测 {view&&<span className="tag">研究快照 {sh(view.run_id)}</span>}</div>{horizon()}</div>
     <div className="kpis">
      <Kpi label="留出样本" val={num(f?.n)} foot={current?.windows?.test?.slice(0,2).join(' 至 ')||'按时间划分'} icon={Database}/>
      <Kpi label="模型 MAE" val={pct(f?.mae)} foot={'随机游走 '+pct(base?.mae)} icon={Activity} accent/>
@@ -173,6 +175,9 @@ function App(){
     </div>
     <section className="panel stand"><div className="panelTop"><div><h2>估计 vs. 实际</h2><small>最近 100 个留出观察 · 复权对数收益</small></div><div className="legend"><span>实际</span><span>模型</span></div></div><BackLines points={current?.points}/></section>
     {current&&<section className="panel stand"><div className="panelTop"><div><h2>对照模型</h2><small>{current.status} · 区间宽度按复权对数收益计</small></div></div><div className="tableWrap"><table><thead><tr><th>模型</th><th>观察</th><th>MAE</th><th>RMSE</th><th>方向命中</th><th>方向覆盖</th><th>Brier</th><th>区间覆盖</th><th>平均区间宽度</th></tr></thead><tbody>{Object.entries(current.names).map(([k,v]:any)=>{const q=current.metrics[k];return <tr key={k}><td><code>{k}</code> {v}</td><td>{num(q?.n)}</td><td>{pct(q?.mae)}</td><td>{pct(q?.rmse)}</td><td>{pct(q?.direction_accuracy,1)}</td><td>{pct(q?.direction_coverage,1)}</td><td>{fixed(q?.brier,4)}</td><td>{pct(q?.interval_coverage,1)}</td><td>{pct(q?.interval_width,2)}</td></tr>})}</tbody></table></div></section>}
+    {current?.risk_candidate?.status==='research_only'&&<div className="note">GARCH 独立候选区间 · 样本 {current.risk_candidate.n} · 覆盖 {pct(current.risk_candidate.interval_coverage,1)} · 平均宽度 {pct(current.risk_candidate.interval_width,2)}</div>}
+    {current?.benchmark_quality&&<div className="note">基准最新 {current.benchmark_quality.benchmark_last??'未取得'} · 对齐日缺口 {current.benchmark_quality.aligned_missing} · 20 日特征不可用 {current.benchmark_quality.lookback20_missing}</div>}
+    <DailyForecastPanel key={symbol} symbol={m.symbol}/>
    </>}
    {page===3&&<><div className="strip"><div className="label"><span className="dot violet"/> 可复现研究快照</div>{horizon()}</div>
     <div className="two equal">
@@ -185,8 +190,9 @@ function App(){
       <div className="panelFoot">留出改善不等于正式发布；本轮没有自动晋升。</div>
      </section>
     </div>
+    <ResearchWorkbench key={symbol} symbol={m.symbol} horizon={h} onCompleted={()=>setTick(t=>t+1)}/>
     <section className="panel stand"><div className="panelTop"><div><h2>运行记录</h2><small>结果与原始快照指纹持久保存；相同输入复用记录</small></div><Archive size={17}/></div>
-    {runs.length?<div className="tableWrap"><table><thead><tr><th>快照</th><th>周期</th><th>结果</th><th>生成时间 UTC</th><th>版本</th></tr></thead><tbody>{runs.map(q=><tr key={q.run_id}><td><button className="linkBtn" onClick={async()=>{try{const item=await api('/experiments/'+q.run_id);if(h!==q.horizon){setH(q.horizon);setTimeout(()=>setView(item),400)}else{setView(item)}setPage(2)}catch(e:any){setError(e.message)}}}>{sh(q.run_id)}</button></td><td>{q.horizon} 日</td><td>{q.status}</td><td>{q.created.replace('T',' ').slice(0,19)}</td><td>{q.version}</td></tr>)}</tbody></table></div>:<div className="emptySmall">运行后会出现可追溯的记录。</div>}
+    {runs.length?<div className="tableWrap"><table><thead><tr><th>快照</th><th>周期</th><th>对照</th><th>结果</th><th>生成时间 UTC</th><th>版本</th></tr></thead><tbody>{runs.map(q=><tr key={q.run_id}><td><button className="linkBtn" onClick={async()=>{try{const item=await api('/experiments/'+q.run_id);setH(q.horizon);setView(item);setPage(2)}catch(e:any){setError(e.message)}}}>{sh(q.run_id)}</button></td><td>{q.horizon} 日</td><td>{q.mode==='verified-ai'?'经审核 AI':q.mode==='no-ai'?'无 AI 候选':'核心'}</td><td>{q.status}</td><td>{q.created.replace('T',' ').slice(0,19)}</td><td>{q.version}</td></tr>)}</tbody></table></div>:<div className="emptySmall">运行后会出现可追溯的记录。</div>}
     </section>
    </>}
    {page===4&&<><div className="two equal"><section className="panel stand"><div className="panelTop"><div><h2>行情与本地导入</h2><small>{m.name} · {symbol}</small></div><Database size={18}/></div>
@@ -197,7 +203,8 @@ function App(){
     </section>
     <section className="panel stand"><div className="panelTop"><div><h2>本机运行边界</h2><small>仅研究，不连接实盘交易账户</small></div><Settings2 size={18}/></div><div className="settingContent">
      <dl><dt>数学计算</dt><dd>本地 CPU · 使用保存的行情</dd><dt>研究数据</dt><dd>SQLite 快照 · 支持离线回测</dd><dt>情报同步</dt><dd>在市场情报页手动同步</dd><dt>后端接口</dt><dd><a href="/api/docs" target="_blank" rel="noreferrer">OpenAPI <ArrowUpRight size={12}/></a></dd></dl><p>源站失败会保留已保存的日线，或可导入自己的可信 CSV。历史模拟不代表真实成交，不校准交易策略收益。</p></div>
-    </section></div><GatewaySettings profiles={profiles} update={updateProfile} add={addProfile} remove={removeProfile}/></>}
+    </section></div><DailyForecastPanel key={symbol} symbol={m.symbol} settings/><PersistentGatewaySettings/>
+    <details className="v04Legacy"><summary>使用临时 API 连接</summary><GatewaySettings profiles={profiles} update={updateProfile} add={addProfile} remove={removeProfile}/></details></>}
    <footer><span>FIP QUANT 2.0 / RESEARCH CORE</span><span>历史回放 · 不构成投资建议</span></footer>
   </div>
  </main>

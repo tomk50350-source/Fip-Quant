@@ -1,5 +1,6 @@
 
 import math
+from importlib.util import find_spec
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import ElasticNet, LogisticRegression, Ridge
@@ -7,8 +8,10 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 from .market import calendar, instrument_config, next_sessions
+from .model_validation import interval_bounds, price_gate, probability_gate, recent_matured
+from .research_candidates import available_candidates, candidate_predictions, garch_volatility
 
-VERSION='1.0.2-pit'
+VERSION='1.0.3-pit'
 HORIZONS=(1,3,5,20)
 NAMES={'M00':'随机游走','M01':'量价 · Elastic Net','M02':'市场联动 · Ridge','M04-T':'梯度提升树','M04-F':'校准权重融合'}
 SIGNALS=[
@@ -18,10 +21,12 @@ SIGNALS=[
  ('macro','宏观政策','部分覆盖','只使用同市场指数；不推断政策因果'),
  ('statistics','数学统计','已计算','Elastic Net、Logistic、波动缩放经验区间'),
  ('ml','机器学习','已计算','浅层梯度提升树；单标的样本外对照')]
-def fmat(b,benchmark):
+def fmat(b,benchmark,session_index):
     x=np.asarray([row[1:] for row in b],float)
     a=np.log(x[:,5]); v=np.log(x[:,4]); r=np.diff(a,prepend=a[0])
-    byday={row[0]:i for i,row in enumerate(benchmark)}
+    benchmark=[row for row in benchmark if row[0] in session_index]
+    byday={row[0]:j for j,row in enumerate(benchmark)}
+    benchmark_order=[session_index[row[0]] for row in benchmark]
     ba=np.log(np.asarray([row[6] for row in benchmark],float))
     feats=np.full((len(b),12),np.nan)
     for i in range(60,len(b)):
@@ -29,16 +34,22 @@ def fmat(b,benchmark):
             r[i-19:i+1].std(),r[i-4:i+1].std(),v[i]-v[i-19:i+1].mean(),
             np.log(x[i,1]/x[i,2]),np.log(x[i,3]/x[i,0])]
         j=byday.get(b[i][0],-1)
-        feats[i,9:] = [ba[j]-ba[j-k] for k in (1,5,20)] if j>=20 else [np.nan]*3
+        for pos,k in enumerate((1,5,20),9):
+            if j>=k and benchmark_order[j]-benchmark_order[j-k]==k:
+                feats[i,pos]=ba[j]-ba[j-k]
     return a,feats
 def reg(code):
     if code=='M01': return make_pipeline(StandardScaler(),ElasticNet(alpha=.0005,l1_ratio=.2,max_iter=2500))
     if code=='M02': return make_pipeline(StandardScaler(),Ridge(alpha=30))
     return HistGradientBoostingRegressor(max_iter=62,max_leaf_nodes=7,min_samples_leaf=28,learning_rate=.06,l2_regularization=2,random_state=18)
-def fit_predict(x,y,tr,indices,codes,h):
+def fit_predict(x,y,tr,indices,codes,h,candidate_context=None):
     ans={'M00':np.zeros(len(indices))}
     for key in codes:
         if key=='M00': continue
+        if key in ('M05-LGB','M05-CB'):
+            dates,peer=candidate_context
+            ans[key]=candidate_predictions(key,np.c_[x[:,:9],x[:,12:]],y,tr,indices,dates,peer)
+            continue
         # Select the tree's feature schema from training data only. HistGradientBoosting
         # supports missing values at inference; later rows must not select today's schema.
         end=9 if key=='M01' else (12 if key=='M02' or np.isfinite(x[tr,9:]).all() else 9)
@@ -80,16 +91,59 @@ def calc_metrics(actual,pred,price,probs=None,lo=None,hi=None):
         out.update(interval_coverage=float(np.mean((y>=lo[ok])&(y<=hi[ok]))),interval_width=float(np.mean(hi[ok]-lo[ok])))
     return out
 
-def study(symbol,b,bm,h):
+def prepare_peers(research,h,width):
+    batches=[]
+    for symbol,bars in research['peer_rows']:
+        cal=calendar(instrument_config(symbol))
+        sessions={day.date().isoformat():i for i,day in enumerate(cal.sessions_in_range(bars[0][0],bars[-1][0]))}
+        dates=np.asarray([row[0] for row in bars])
+        order=np.asarray([sessions[day] for day in dates])
+        price,x=fmat(bars,[],sessions)
+        i=np.arange(60,len(bars)-h)
+        i=i[(order[i+h]-order[i]==h)&(order[i]-order[i-60]==60)]
+        if len(i):
+            batches.append((np.c_[x[i,:9],np.full((len(i),width),np.nan)],price[i+h]-price[i],dates[i+h]))
+    return tuple(np.concatenate(parts) for parts in zip(*batches)) if batches else None
+
+
+def risk_experiment(log_prices,y,ci,test,blend,h):
+    if find_spec('arch') is None:
+        return {'status':'dependency_unavailable'}
+    scale=np.full(len(y),np.nan)
+    lower=[]; upper=[]
+    for part in (ci,test):
+        for offset in range(0,len(part),24):
+            idx=part[offset:offset+24]
+            try: scale[idx]=garch_volatility(log_prices,idx,h)
+            except (ValueError,ArithmeticError,RuntimeError,ImportError,OSError): pass
+            if part is ci:
+                continue
+            known=recent_matured(np.r_[ci,test[:offset]],idx[0],h)
+            known=known[np.isfinite(scale[known])]
+            if len(known)>=28:
+                lo,hi=interval_bounds(y,blend,scale,known,blend[idx],scale[idx])
+            else:
+                lo=hi=np.full(len(idx),np.nan)
+            lower.extend(lo); upper.extend(hi)
+    lower=np.asarray(lower); upper=np.asarray(upper)
+    ok=np.isfinite(lower)&np.isfinite(upper)
+    if not any(ok):
+        return {'status':'coverage_insufficient'}
+    return {'status':'research_only','n':int(ok.sum()),'interval_coverage':float(np.mean((y[test][ok]>=lower[ok])&(y[test][ok]<=upper[ok]))),
+            'interval_width':float(np.mean(upper[ok]-lower[ok]))}
+
+
+def study(symbol,b,bm,h,research=None):
     with threadpool_limits(limits=2):
-        return _study(symbol,b,bm,h)
-def _study(symbol,b,bm,h):
+        return _study(symbol,b,bm,h,research)
+def _study(symbol,b,bm,h,research=None):
     n=len(b)
     if n<330+3*h: raise ValueError('研究至少需要 %d 条合格历史日线'%(330+3*h))
     c=instrument_config(symbol); cal=calendar(c)
-    dates=cal.sessions_in_range(b[0][0],b[-1][0]); ix={x.date().isoformat():i for i,x in enumerate(dates)}
+    start=min(b[0][0],bm[0][0]) if bm else b[0][0]
+    dates=cal.sessions_in_range(start,b[-1][0]); ix={x.date().isoformat():i for i,x in enumerate(dates)}
     order=np.asarray([ix[x[0]] for x in b])
-    a,x=fmat(b,bm); y=np.full(n,np.nan)
+    a,x=fmat(b,bm,ix); y=np.full(n,np.nan)
     price=np.array([row[4] for row in b])
     for i in range(60,n-h):
         if order[i+h]-order[i]==h and order[i]-order[i-60]==60:
@@ -102,55 +156,85 @@ def _study(symbol,b,bm,h):
     if min(len(train),len(ci),len(test))<28 or len(train)<100:
         raise ValueError('连续交易日不足，时间分割后无法可靠训练、校准和留出回测')
     codes=['M00','M01','M02','M04-T']
-    cp,cprob,cbase=fit_predict(x,y,train,ci,codes,h)
+    candidate_context=None
+    candidate_names={}
+    if research is not None:
+        matrix=research['matrix']
+        if research['manifest']['mode']=='verified-ai' and (np.isfinite(matrix[train,-1]).sum()<30 or
+                np.isfinite(matrix[ci,-1]).sum()<28):
+            raise ValueError('审核通过且按时点可用的 AI 情报样本不足，暂不生成对照成绩。')
+        x=np.c_[x,matrix]
+        candidate_names=available_candidates()
+        if not candidate_names:
+            raise ValueError('请先安装 requirements-research.txt 中的候选模型依赖。')
+        codes.extend(candidate_names)
+        candidate_context=np.asarray([row[0] for row in b]),prepare_peers(research,h,matrix.shape[1])
+    cp,cprob,cbase=fit_predict(x,y,train,ci,codes,h,candidate_context)
     loss={k:float(np.mean(abs(cp[k]-y[ci]))) for k in codes if np.isfinite(cp[k]).all()}
-    base=loss['M00']
-    # The committee excludes candidates that did not beat the baseline in calibration.
-    eligible=[k for k,v in loss.items() if k!='M00' and v<base*.99]
-    weights={'M00':1.}
-    if eligible:
-        inv={k:1/max(loss[k],1e-8) for k in eligible}
-        weights={'M00':.35,**{k:.65*v/sum(inv.values()) for k,v in inv.items()}}
-    cr=fused(cp,weights)
     scale=np.maximum(x[:,4]*np.sqrt(h),.003)
-    low,high=np.quantile((y[ci]-cr)/scale[ci],[.1,.9])
-    prob_cal=None
-    if np.unique(y[ci]>0).size>1 and cprob.std()>.001:
-        logits=np.log(cprob/(1-cprob)).reshape(-1,1)
-        prob_cal=LogisticRegression(C=.5).fit(logits,y[ci]>0)
-    def calibrate(p):
-        return prob_cal.predict_proba(np.log(p/(1-p)).reshape(-1,1))[:,1] if prob_cal else np.full(len(p),cbase)
-    chunks={k:[] for k in codes}; probs=[]; bases=[]; latest=None
+    forecasts={code:np.full(n,np.nan) for code in codes}
+    raw=np.full(n,np.nan); historical_base=np.full(n,np.nan); blend=np.full(n,np.nan)
+    for code in codes:
+        forecasts[code][ci]=cp[code]
+    raw[ci]=cprob; historical_base[ci]=cbase
+    weights,price_states=price_gate(loss,forecasts,y,np.empty(0,dtype=int))
+    blend[ci]=fused(cp,weights)
+    probs=[]; lo=[]; hi=[]; base_lo=[]; base_hi=[]; gates=[]
     for offset in range(0,len(test),24):
         idx=test[offset:offset+24]; tr=usable[usable+h<idx[0]]
-        p,prob,hist=fit_predict(x,y,tr,idx,codes,h)
-        for k in codes: chunks[k].extend(p[k])
-        probs.extend(calibrate(prob)); bases.extend([hist]*len(idx))
-    p={k:np.asarray(v) for k,v in chunks.items()}
-    p['M04-F']=fused(p,weights)
-    lo=p['M04-F']+low*scale[test]; hi=p['M04-F']+high*scale[test]
-    baseline_low,baseline_high=np.quantile((y[ci]-cp['M00'])/scale[ci],[.1,.9])
+        known=recent_matured(np.r_[ci,test[:offset]],idx[0],h)
+        recent=recent_matured(test[:offset],idx[0],h,96)
+        weights,price_states=price_gate(loss,forecasts,y,recent)
+        predictions,prob,hist=fit_predict(x,y,tr,idx,codes,h,candidate_context)
+        probability,probability_state=probability_gate(y,raw,historical_base,known,h,prob,hist)
+        center=fused(predictions,weights)
+        lower,upper=interval_bounds(y,blend,scale,known,center,scale[idx])
+        reference_lower,reference_upper=interval_bounds(y,forecasts['M00'],scale,known,predictions['M00'],scale[idx])
+        lo.extend(lower); hi.extend(upper); base_lo.extend(reference_lower); base_hi.extend(reference_upper)
+        probs.extend(probability)
+        gates.append(dict(anchor=b[idx[0]][0],price=price_states,weights=weights,probability=probability_state))
+        for code in codes:
+            forecasts[code][idx]=predictions[code]
+        raw[idx]=prob; historical_base[idx]=hist; blend[idx]=center
+    p={code: v[test] for code,v in forecasts.items()}
+    p['M04-F']=blend[test]
     metrics={k:calc_metrics(y[test],v,price[test]) for k,v in p.items()}
-    metrics['M04-F']=calc_metrics(y[test],p['M04-F'],price[test],np.array(probs),lo,hi)
-    metrics['M00']=calc_metrics(y[test],p['M00'],price[test],np.array(bases),
-        p['M00']+baseline_low*scale[test],p['M00']+baseline_high*scale[test])
+    metrics['M04-F']=calc_metrics(y[test],p['M04-F'],price[test],np.asarray(probs),np.asarray(lo),np.asarray(hi))
+    metrics['M00']=calc_metrics(y[test],p['M00'],price[test],historical_base[test],np.asarray(base_lo),np.asarray(base_hi))
     clean=order[-1]-order[-61]==60
     targets=next_sessions(c,b[-1][0],h)
     snapshot=None
     if clean and len(targets)==h:
-        pl,pr,baseline=fit_predict(x,y,usable,np.asarray([n-1]),codes,h)
-        ret=float(fused(pl,weights)[0]); anchor=float(price[-1]); vol=scale[-1]
+        pl,pr,baseline=fit_predict(x,y,usable,np.asarray([n-1]),codes,h,candidate_context)
+        weights,price_states=price_gate(loss,forecasts,y,recent_matured(test,n-1,h,96))
+        known=recent_matured(np.r_[ci,test],n-1,h)
+        prob,probability_state=probability_gate(y,raw,historical_base,known,h,pr,baseline)
+        center=fused(pl,weights)
+        low,high=interval_bounds(y,blend,scale,known,center,scale[-1])
+        ret=float(center[0]); anchor=float(price[-1])
         snapshot=dict(as_of=b[-1][0],target=targets[-1],return_log=ret,price=anchor*math.exp(ret),anchor=anchor,
-            probability=float(calibrate(pr)[0]),baseline_probability=baseline,lo=anchor*math.exp(ret+low*vol),hi=anchor*math.exp(ret+high*vol),
+            probability=float(prob[0]),baseline_probability=baseline,lo=anchor*math.exp(low[0]),hi=anchor*math.exp(high[0]),
+            probability_gate=probability_state,price_gate=price_states,
             model_returns={k:loc(v[0]) for k,v in pl.items()},
             regime=('高波动' if x[-1,4]>np.median(x[train,4])*1.35 else '常态波动')+' / '+('偏强' if x[-1,2]>.04 else '偏弱' if x[-1,2]<-.04 else '区间'))
     final_base=metrics['M00']['mae']; final_model=metrics['M04-F']['mae']; improvement=(final_base-final_model)/max(final_base,1e-9)
     # One retrospective holdout is not production approval.
     signals=[dict(id=k,name=n,state=('待对接' if k=='macro' and not len(bm) else s),method=('缺少同市场指数' if k=='macro' and not len(bm) else d)) for k,n,s,d in SIGNALS]
     points=[dict(anchor=b[i][0],date=b[i+h][0],actual=float(y[i]),estimate=float(p['M04-F'][j]),lo=float(lo[j]),hi=float(hi[j]),probability=float(probs[j])) for j,i in enumerate(test)]
-    return dict(symbol=symbol,horizon=h,version=VERSION,status='参考线持平' if not eligible else '留出改善 · 仍属研究' if improvement>.01 else '未优于基准',
-        snapshot=snapshot,metrics=metrics,weights=weights,calibration_losses=loss,signals=signals,names=NAMES,
+    benchmark_days={row[0] for row in bm}
+    overlap=[row[0] for row in b if not bm or row[0]>=bm[0][0]]
+    quality=dict(aligned_missing=sum(day not in benchmark_days for day in overlap),
+                 lookback20_missing=int(np.count_nonzero(~np.isfinite(x[60:,11]))),
+                 benchmark_last=bm[-1][0] if bm else None)
+    if research is not None and research['manifest']['mode']=='verified-ai' and np.isfinite(matrix[test,-1]).sum()<28:
+        raise ValueError('审核通过的 AI 情报在留出期覆盖不足，暂不发布对照成绩。')
+    status='参考线持平' if all(item['weights']=={'M00':1.} for item in gates) else '留出改善 · 仍属研究' if improvement>.01 else '未优于基准'
+    detail={} if research is None else dict(mode=research['manifest']['mode'], feature_coverage=research['coverage'],
+        research_manifest=research['manifest'],research_hash=research['fingerprint'], risk_candidate=risk_experiment(a,y,ci,test,blend,h))
+    return dict(symbol=symbol,horizon=h,version=VERSION,status=status,
+        snapshot=snapshot,metrics=metrics,weights=weights,calibration_losses=loss,signals=signals,names={**NAMES,**candidate_names},
+        gate_history=gates,benchmark_quality=quality,
         windows=dict(train=[b[train[0]][0],b[train[-1]][0],len(train)],cal=[b[ci[0]][0],b[ci[-1]][0],len(ci)],test=[b[test[0]][0],b[test[-1]+h][0],len(test)]),
         points=points,improvement=improvement,label='复权对数收益；价格为相同复权收益映射到最近原始收盘的研究参考，不预判未来公司行动',
-        guard='只用已成熟标签，按交易日滚动，每 24 个观察重新拟合。校准与留出窗口隔离；多日观察可能重叠。')
+        guard='只用已成熟标签，按交易日滚动，每 24 个观察重新拟合。校准与留出窗口隔离；多日观察可能重叠。',**detail)
 

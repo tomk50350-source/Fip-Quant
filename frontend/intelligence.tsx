@@ -1,6 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {ArrowUpRight, Network, Radio, RefreshCcw} from 'lucide-react';
 import {api} from './api';
+import {EventAgents} from './v04';
 import './intelligence.css';
 
 type Protocol = 'auto' | 'responses' | 'chat';
@@ -25,6 +26,7 @@ const sourceNames: Record<string, string> = {
   'google-filings': 'Google 公告索引', 'google-policy-cn': 'Google 政策索引',
   'sec-edgar': 'SEC EDGAR', 'fed': '美联储', 'gdelt': 'GDELT',
   'eastmoney-news': '东方财富新闻索引', 'cninfo': '巨潮资讯公告索引',
+  'gov-cn': '中国政府网', 'nppa-cn': '国家新闻出版署', 'sina-news': '新浪财经公开新闻',
 };
 const timeNames = {
   publisher_reported: '来源标注时间', provider_reported: '索引标注时间',
@@ -36,6 +38,7 @@ type Category = keyof typeof categories;
 type EventItem = {
   id: string; source: string; category: Category; title: string; summary: string; url: string;
   published_at: string | null; reported_date?: string; captured_at: string; time_basis: keyof typeof timeNames;
+  available_at?: string; source_links?: {source:string;url:string}[];
 };
 type SourceReport = {source: string; status: 'ok' | 'failed' | 'skipped'; received?: number; inserted?: number; reason?: string};
 type Usage = {input_tokens?: number; output_tokens?: number; prompt_tokens?: number; completion_tokens?: number; total_tokens?: number};
@@ -162,10 +165,13 @@ export function MarketIntel({symbol, profiles, openSettings}: {symbol: string; p
             <span>{item.reported_date ? `披露日期 · ${item.reported_date}（具体时间未知）` : `${timeNames[item.time_basis]}${item.published_at ? ` · ${localTime(item.published_at)}` : ''}`}</span></div>
           <h3><a href={item.url} target="_blank" rel="noreferrer">{item.title} <ArrowUpRight size={14}/></a></h3>
           {item.summary && <p>{item.summary}</p>}
+          {(item.source_links?.length??0)>1&&<details className="v04Agent"><summary>同一事件的 {item.source_links!.length} 个来源</summary>
+            {item.source_links!.map(link=><p key={link.source+link.url}><a href={link.url} target="_blank" rel="noreferrer">{sourceNames[link.source]??link.source}</a></p>)}</details>}
           <div className="intelEventFoot"><small>首次采集 · {localTime(item.captured_at)}</small>
             {!cutoff && profile && <button className="ghost" disabled={!consent || !!analyzing} onClick={() => analyze(item.id)}>
               {analyzing === item.id ? '分析中' : 'AI 分析'}</button>}
           </div>
+          {!cutoff&&<EventAgents symbol={symbol} id={item.id}/>}
           {!cutoff && analysisError?.id === item.id && <p role="alert">{analysisError.message}</p>}
           {result && <div className="intelResult">
             <strong>{directions[result.analysis.direction]} · {result.analysis.horizon_days} 个交易日 · {result.cached ? '已保存结果' : '本次生成'}</strong>
