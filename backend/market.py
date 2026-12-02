@@ -11,6 +11,33 @@ CONFIG = {
  'BILI': dict(name='哔哩哔哩', market='NASDAQ', region='US', currency='USD', tz='America/New_York', cal='NASDAQ', ticker='BILI', benchmark='QQQ', news='https://ir.bilibili.com/financial-information/quarterly-results'),
  '600487.SH': dict(name='亨通光电', market='上交所', region='CN', currency='CNY', tz='Asia/Shanghai', cal='XSHG', ticker='600487.SS', benchmark='510300.SS', news='https://www.sse.com.cn/assortment/stock/list/info/announcement/index.shtml?productId=600487'),
 }
+CHINA_MARKETS = {'SH': ('上交所','SS'), 'SZ': ('深交所','SZ'), 'BJ': ('北交所','BJ')}
+
+def normalize_symbol(market,code):
+    code=code.strip().upper()
+    if market=='US':
+        if not re.fullmatch(r'[A-Z][A-Z0-9]{0,9}(?:[.\-][A-Z0-9]{1,4})?',code):
+            raise ValueError('请输入有效的美股代码，例如 MSFT 或 BRK.B。')
+        return code.replace('.','-')
+    number, _, suffix=code.partition('.')
+    valid_suffixes=('',market,CHINA_MARKETS[market][1])
+    if not re.fullmatch(r'[0-9]{6}',number) or suffix not in valid_suffixes or code.endswith('.'):
+        raise ValueError('请输入 6 位 A 股代码，后缀需与所选交易所一致。')
+    return f'{number}.{market}'
+
+def instrument_config(symbol,name=None):
+    if symbol in CONFIG:
+        return CONFIG[symbol]
+    ticker, _, suffix=symbol.partition('.')
+    if suffix in CHINA_MARKETS:
+        market, vendor_suffix=CHINA_MARKETS[suffix]
+        return dict(name=name or symbol,market=market,region='CN',currency='CNY',tz='Asia/Shanghai',
+                    cal='XSHG',ticker=f'{ticker}.{vendor_suffix}',benchmark='510300.SS',
+                    news=f'https://www.cninfo.com.cn/new/fulltextSearch?keyWord={quote(ticker)}')
+    return dict(name=name or symbol,market='美股',region='US',currency='USD',tz='America/New_York',
+                cal='NASDAQ',ticker=symbol,benchmark='QQQ',
+                news=f'https://www.sec.gov/edgar/search/#/q={quote(symbol)}')
+
 def utcnow():
     return datetime.now(timezone.utc)
 def fetch_json(url, headers=None):
@@ -25,9 +52,9 @@ def fetch_json(url, headers=None):
     return json.loads(content)
 def endpoint(ticker, host=None):
     host=host or ('query1' if ticker=='QQQ' else 'query2')
-    query={'BILI':'interval=1d&range=5y&events=div%2Csplits'}
-    if host=='query2': query['QQQ']='interval=1d&range=5y'
-    query=query.get(ticker,'range=5y&interval=1d')
+    query='range=5y&interval=1d'
+    if ticker=='QQQ' and host=='query2': query='interval=1d&range=5y'
+    if ticker!='QQQ' and '.' not in ticker: query='interval=1d&range=5y&events=div%2Csplits'
     return f'https://{host}.finance.yahoo.com/v8/finance/chart/{quote(ticker,safe="")}?{query}'
 
 def yahoo_market(ticker,c,now):

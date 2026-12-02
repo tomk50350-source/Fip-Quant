@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from .market import CONFIG, TENCENT_KLINE, parse_csv, tencent_etf, utcnow, yahoo_market
+from .market import CONFIG, TENCENT_KLINE, instrument_config, normalize_symbol, parse_csv, tencent_etf, utcnow, yahoo_market
 from .quant import study, HORIZONS, VERSION
 from .intelligence import build_router
 
@@ -42,6 +42,7 @@ with db() as cx:
       captured TEXT NOT NULL, source TEXT NOT NULL, basis TEXT NOT NULL, bars TEXT NOT NULL,
       PRIMARY KEY(symbol,role,hash));
     CREATE TABLE IF NOT EXISTS active(symbol TEXT NOT NULL, role TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(symbol,role));
+    CREATE TABLE IF NOT EXISTS watchlist(symbol TEXT PRIMARY KEY, name TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, symbol TEXT NOT NULL, horizon INTEGER NOT NULL,
       snapshot TEXT NOT NULL, bm TEXT NOT NULL, created TEXT NOT NULL, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, kind TEXT NOT NULL, args TEXT NOT NULL, status TEXT NOT NULL, created TEXT NOT NULL,
@@ -72,13 +73,26 @@ async def invalid_request(request: Request, error: RequestValidationError):
     # Pydantic's default response can include the original input and field names.
     return JSONResponse({'detail': '请求格式有误，请检查必填项、长度和选项。'}, status_code=422)
 
-Symbol=Literal['BILI','600487.SH']
 class SyncInput(BaseModel):
-    symbol: Symbol
+    symbol: str = Field(min_length=1,max_length=20)
 class ResearchInput(SyncInput):
     horizon: Literal[1,3,5,20]
 class CsvInput(SyncInput):
     content: str=Field(min_length=10,max_length=3_000_000)
+class InstrumentInput(BaseModel):
+    market: Literal['US','SH','SZ','BJ']
+    code: str = Field(min_length=1,max_length=20)
+    name: str = Field(default='',max_length=80)
+
+def registered_instrument(symbol):
+    if symbol in CONFIG:
+        return CONFIG[symbol]
+    with db() as cx:
+        row=cx.execute('SELECT name FROM watchlist WHERE symbol=?',(symbol,)).fetchone()
+    if row is None:
+        raise HTTPException(404,'请先将股票添加到关注列表。')
+    return instrument_config(symbol,row['name'])
+
 def active(cx,symbol,role):
     r=cx.execute('SELECT d.* FROM dataset d JOIN active a USING(symbol,role,hash) WHERE symbol=? AND role=?',(symbol,role)).fetchone()
     return dict(r) if r else None
@@ -91,15 +105,15 @@ def save_data(cx,symbol,role,source,basis,bars):
     cx.execute('INSERT OR IGNORE INTO dataset VALUES (?,?,?,?,?,?,?)',(symbol,role,h,now(),source,basis,canonical(bars)))
     cx.execute('INSERT INTO active VALUES (?,?,?) ON CONFLICT(symbol,role) DO UPDATE SET hash=excluded.hash',(symbol,role,h))
     return h
-def fetch_market(symbol):
-    c=CONFIG[symbol]; captured=utcnow()
+def fetch_market(symbol,c):
+    captured=utcnow()
     url,main=yahoo_market(c['ticker'],c,captured)
     bmu=None; bm=None; benchmark_error=None; bm_basis='vendor_adjusted'
     try: bmu,bm=yahoo_market(c['benchmark'],c,captured)
     except httpx.HTTPStatusError as err: benchmark_error=f'上游 HTTP {err.response.status_code}'
     except (httpx.RequestError, ValueError, KeyError, TypeError, IndexError):
         benchmark_error='连接失败或返回了无法使用的数据'
-    if bm is None and symbol=='600487.SH':
+    if bm is None and c['region']=='CN':
         try:
             bm=tencent_etf(c,captured,main[-1][0])
             bmu=TENCENT_KLINE; bm_basis='tencent_forward_adjusted'; benchmark_error=None
@@ -155,33 +169,54 @@ def queue(kind,args,fn):
 @app.get('/api/v1/health')
 def health():
     return {'ok':True,'version':VERSION,'mode':'research_only','broker':False}
+
+def instrument_item(cx,symbol,config):
+    snapshot=active(cx,symbol,'primary')
+    bar=json.loads(snapshot['bars'])[-1] if snapshot else None
+    metadata={key:config[key] for key in ('name','market','currency','region','news')}
+    return dict(symbol=symbol,**metadata,last=bar[4] if bar else None,date=bar[0] if bar else None)
+
 @app.get('/api/v1/instruments')
 def instruments():
     with db() as cx:
-        out=[]
-        for k,c in CONFIG.items():
-            v=active(cx,k,'primary'); bar=json.loads(v['bars'])[-1] if v else None
-            out.append(dict(symbol=k,name=c['name'],market=c['market'],currency=c['currency'],region=c['region'],last=bar[4] if bar else None,date=bar[0] if bar else None))
-        return out
+        saved=cx.execute('SELECT symbol,name FROM watchlist ORDER BY rowid').fetchall()
+        configs={**CONFIG,**{row['symbol']:instrument_config(row['symbol'],row['name']) for row in saved}}
+        return [instrument_item(cx,symbol,config) for symbol,config in configs.items()]
+
+@app.post('/api/v1/instruments',status_code=201)
+def add_instrument(req:InstrumentInput):
+    try: symbol=normalize_symbol(req.market,req.code)
+    except ValueError as err: raise HTTPException(422,str(err)) from None
+    name=' '.join(req.name.split()) or symbol
+    if symbol in CONFIG: raise HTTPException(409,'这只股票已经在关注列表中。')
+    with db() as cx:
+        created=cx.execute('INSERT OR IGNORE INTO watchlist(symbol,name) VALUES(?,?)',(symbol,name))
+        if not created.rowcount: raise HTTPException(409,'这只股票已经在关注列表中。')
+        return instrument_item(cx,symbol,instrument_config(symbol,name))
+
 @app.get('/api/v1/market/{symbol}')
-def market(symbol:Symbol):
+def market(symbol:str):
+    c=registered_instrument(symbol)
     with db() as cx:
         v=active(cx,symbol,'primary'); bm=active(cx,symbol,'benchmark')
-    c=CONFIG[symbol]
     if not v: return dict(symbol=symbol,bars=[],source=None,benchmark=False,config=c)
     rows=json.loads(v.pop('bars'))
     return dict(**v,bars=rows[-260:],row_count=len(rows),benchmark=bool(bm),config=c)
 @app.post('/api/v1/jobs/sync',status_code=202)
-def sync(req:SyncInput): return queue('sync',req.model_dump(),lambda:fetch_market(req.symbol))
+def sync(req:SyncInput):
+    config=registered_instrument(req.symbol)
+    return queue('sync',req.model_dump(),lambda:fetch_market(req.symbol,config))
 @app.post('/api/v1/import')
 def ingest(req:CsvInput):
-    try: bars=parse_csv(req.content,CONFIG[req.symbol])
+    config=registered_instrument(req.symbol)
+    try: bars=parse_csv(req.content,config)
     except ValueError as err: raise HTTPException(422,str(err)) from err
     with db() as cx:
         k=save_data(cx,req.symbol,'primary','本地 CSV · 用户提供','user_supplied_adjusted',bars)
     return {'hash':k,'rows':len(bars),'last_date':bars[-1][0]}
 @app.post('/api/v1/backtests',status_code=202)
 def backtest(req:ResearchInput):
+    registered_instrument(req.symbol)
     with db() as cx:
         primary=active(cx,req.symbol,'primary'); bm=active(cx,req.symbol,'benchmark')
     if not primary: raise HTTPException(409,'没有历史日线。请先同步行情或导入 CSV。')
@@ -201,7 +236,8 @@ def research_is_stale(row,primary,benchmark,result):
         or result is None or result.get('version')!=VERSION))
 
 @app.get('/api/v1/research/{symbol}/{horizon}')
-def research(symbol:Symbol,horizon:Literal[1,3,5,20] | int): 
+def research(symbol:str,horizon:Literal[1,3,5,20] | int):
+    registered_instrument(symbol)
     if horizon not in HORIZONS: raise HTTPException(422,'周期只支持 1、3、5、20')
     with db() as cx:
         r=cx.execute('SELECT id,snapshot,bm,result FROM runs WHERE symbol=? AND horizon=? ORDER BY rowid DESC LIMIT 1',(symbol,horizon)).fetchone()
@@ -210,7 +246,8 @@ def research(symbol:Symbol,horizon:Literal[1,3,5,20] | int):
     result=json.loads(r['result']) if r else None
     return {'result':result,'stale':research_is_stale(r,d,bm,result)}
 @app.get('/api/v1/experiments')
-def experiments(symbol:Symbol):
+def experiments(symbol:str):
+    registered_instrument(symbol)
     with db() as cx:
         rows=cx.execute('SELECT * FROM runs WHERE symbol=? ORDER BY rowid DESC LIMIT 40',(symbol,)).fetchall()
     out=[]
@@ -229,4 +266,4 @@ if (ROOT/'dist'/'assets').is_dir():
 def home():
     return FileResponse(ROOT/'dist'/'index.html',headers={'Cache-Control':'no-cache'})
 
-app.include_router(build_router(DB))
+app.include_router(build_router(DB,instrument_lookup=registered_instrument))

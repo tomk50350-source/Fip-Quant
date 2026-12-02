@@ -6,7 +6,7 @@ from sklearn.linear_model import ElasticNet, LogisticRegression, Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
-from .market import calendar, CONFIG, next_sessions
+from .market import calendar, instrument_config, next_sessions
 
 VERSION='1.0.2-pit'
 HORIZONS=(1,3,5,20)
@@ -86,7 +86,7 @@ def study(symbol,b,bm,h):
 def _study(symbol,b,bm,h):
     n=len(b)
     if n<330+3*h: raise ValueError('研究至少需要 %d 条合格历史日线'%(330+3*h))
-    c=CONFIG[symbol]; cal=calendar(c)
+    c=instrument_config(symbol); cal=calendar(c)
     dates=cal.sessions_in_range(b[0][0],b[-1][0]); ix={x.date().isoformat():i for i,x in enumerate(dates)}
     order=np.asarray([ix[x[0]] for x in b])
     a,x=fmat(b,bm); y=np.full(n,np.nan)

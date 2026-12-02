@@ -8,6 +8,7 @@ import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from backend.intelligence import (Event, Store, Connection, Gateway, parse_feed, parse_analysis, normalized_url, build_router, sources)
+from backend.market import instrument_config
 
 UTC=timezone.utc
 D=lambda d:datetime(2025,1,d,tzinfo=UTC)
@@ -90,6 +91,18 @@ class ParserTests(unittest.TestCase):
     def test_both_markets_have_free_sources(self):
         for symbol in ('BILI','600487.SH'):
             self.assertTrue({'news','filing','policy'}<={s[1] for s in sources(symbol)})
+    def test_added_stock_news_uses_its_own_identity(self):
+        config=instrument_config('MSFT','微软')
+        ids={entry[0] for entry in sources('MSFT',config)}
+        self.assertEqual(ids,{'eastmoney-news','google-en','google-filings','fed'})
+        item=dict(title='Microsoft (MSFT) test fixture',content='',date='2025-01-01 10:45:30',
+                  url='https://finance.eastmoney.com/a/1.html')
+        unrelated=dict(item,title='哔哩哔哩 test fixture')
+        document={'code':0,'result':{'cmsArticleWebOld':[item,unrelated]}}
+        raw=('fip('+json.dumps(document)+');').encode()
+        row,=parse_feed(raw,'MSFT','eastmoney-news','news','eastmoney',config)
+        self.assertEqual(row.symbol,'MSFT')
+        self.assertEqual(row.title,item['title'])
 
 class GatewayTests(unittest.TestCase):
     def test_url_security_and_suffix(self):

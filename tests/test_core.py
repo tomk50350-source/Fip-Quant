@@ -3,14 +3,14 @@ import json, math, os, sqlite3, tempfile, time, unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from fastapi.testclient import TestClient
-from backend.market import CONFIG, calendar, checked, parse_csv, next_sessions, parse_yahoo
+from backend.market import CONFIG, calendar, checked, instrument_config, parse_csv, next_sessions, parse_yahoo
 from backend.quant import study
 tmp=tempfile.TemporaryDirectory()
 os.environ['FIP_DB']=str(Path(tmp.name)/'verify.sqlite')
 from backend.app import app, db
 
 def fixture(symbol='BILI',end='2025-03-01',n=520):
-    c=CONFIG[symbol]
+    c=instrument_config(symbol)
     days=calendar(c).sessions_in_range('2022-01-01',end)[-n:]
     p=60
     bars=[]
@@ -68,6 +68,53 @@ class CalendarAndModel(unittest.TestCase):
             self.assertLess(a['probability'],1)
 
 class Backend(unittest.TestCase):
+    def test_watchlist_adds_and_preserves_examples(self):
+        with TestClient(app) as c:
+            unknown=c.get('/api/v1/market/000001.SZ')
+            self.assertEqual(unknown.status_code,404)
+            self.assertEqual(c.post('/api/v1/jobs/sync',json={'symbol':'000001.SZ'}).status_code,404)
+            self.assertEqual(c.post('/api/v1/instruments',json={'market':'SH','code':'000001.SZ'}).status_code,422)
+            self.assertEqual(c.post('/api/v1/instruments',json={'market':'US','code':'../MSFT'}).status_code,422)
+            self.assertEqual(c.post('/api/v1/instruments',json={'market':'SH','code':'600487.SS'}).status_code,409)
+            response=c.post('/api/v1/instruments',json={'market':'SZ','code':' 000001.sz ','name':'平安银行'})
+            self.assertEqual(response.status_code,201)
+            self.assertEqual(response.json()['symbol'],'000001.SZ')
+            self.assertEqual(response.json()['currency'],'CNY')
+            self.assertEqual(c.post('/api/v1/instruments',json={'market':'SZ','code':'000001','name':'替换名称'}).status_code,409)
+        with TestClient(app) as c:
+            listing={item['symbol']:item for item in c.get('/api/v1/instruments').json()}
+            self.assertTrue({'BILI','600487.SH','000001.SZ'}<=listing.keys())
+            self.assertEqual(listing['000001.SZ']['name'],'平安银行')
+            self.assertEqual(c.get('/api/v1/market/000001.SZ').json()['config']['ticker'],'000001.SZ')
+            self.assertEqual(c.get('/api/v1/intel/events',params={'symbol':'000001.SZ'}).json(),[])
+            self.assertEqual(c.get('/api/v1/intel/events',params={'symbol':'UNLISTED'}).status_code,404)
+
+    def test_new_us_symbol_reaches_import_and_backtest(self):
+        with TestClient(app) as c:
+            added=c.post('/api/v1/instruments',json={'market':'US','code':'brk.b'})
+            self.assertEqual(added.status_code,201)
+            self.assertEqual(added.json()['symbol'],'BRK-B')
+            self.assertEqual(added.json()['currency'],'USD')
+            rows=fixture(symbol='BRK-B')
+            content='date,open,high,low,close,volume,adj_close\n'+'\n'.join(','.join(map(str,row)) for row in rows)
+            response=c.post('/api/v1/import',json={'symbol':'BRK-B','content':content})
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.json()['rows'],len(rows))
+            self.assertFalse(c.get('/api/v1/market/BRK-B').json()['config']['ticker'].endswith('.SS'))
+            response=c.post('/api/v1/backtests',json={'symbol':'BRK-B','horizon':1})
+            self.assertEqual(response.status_code,202)
+            job_url='/api/v1/jobs/'+response.json()['id']
+            for _ in range(200):
+                job=c.get(job_url).json()
+                if job['status'] in ('done','failed'): break
+                time.sleep(.07)
+            self.assertEqual(job['status'],'done',job.get('error'))
+            result=c.get('/api/v1/research/BRK-B/1').json()
+            self.assertEqual(result['result']['symbol'],'BRK-B')
+            self.assertFalse(result['stale'])
+            runs=c.get('/api/v1/experiments?symbol=BRK-B').json()
+            self.assertEqual([run['run_id'] for run in runs],[result['result']['run_id']])
+
     def test_gateway_validation_does_not_echo_inputs(self):
         secret='fake-gateway-secret-for-regression-only'
         with TestClient(app) as c:

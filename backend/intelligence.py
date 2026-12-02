@@ -23,8 +23,8 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from typing import Literal
+from .market import CONFIG
 
-Symbol = Literal['BILI', '600487.SH']
 Category = Literal['news', 'filing', 'policy']
 PROMPT_VERSION = 'fip-event-1'
 MAX_BYTES = 2_000_000
@@ -70,7 +70,7 @@ def valid_link(url: str) -> bool:
 
 class Event(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    symbol: Symbol
+    symbol: str = Field(min_length=1,max_length=20)
     source: str = Field(min_length=1, max_length=100)
     category: Category
     title: str = Field(min_length=1, max_length=500)
@@ -112,7 +112,7 @@ def eastmoney_news(name):
     return 'https://search-api-web.eastmoney.com/search/jsonp?'+urlencode(params)
 
 
-def sources(symbol):
+def sources(symbol, config=None):
     if symbol == 'BILI':
         terms = '(Bilibili OR 哔哩哔哩)'
         return [
@@ -123,7 +123,7 @@ def sources(symbol):
             ('sec-edgar','filing','sec','https://data.sec.gov/submissions/CIK0001723690.json'),
             ('fed','policy','rss','https://www.federalreserve.gov/feeds/press_monetary.xml'),
             ('google-policy-cn','policy','rss',google('游戏 版号 监管 (site:nppa.gov.cn OR site:gov.cn) when:30d','zh'))]
-    return [
+    if symbol=='600487.SH': return [
         ('cninfo','filing','cninfo',CNINFO_QUERY),
         ('eastmoney-news','news','eastmoney',eastmoney_news('亨通光电')),
         ('google-zh','news','rss',google('亨通光电 光通信 海缆 when:7d','zh')),
@@ -131,6 +131,23 @@ def sources(symbol):
         ('google-filings','filing','rss',google('亨通光电 (site:sse.com.cn OR site:cninfo.com.cn) when:30d','zh')),
         ('google-policy-cn','policy','rss',google('(光通信 OR 算力 OR 海上风电) (site:gov.cn OR site:miit.gov.cn OR site:ndrc.gov.cn) when:30d','zh')),
         ('fed','policy','rss','https://www.federalreserve.gov/feeds/press_monetary.xml')]
+
+    name, _ = search_identity(symbol,config['name'])
+    china=config['region']=='CN'
+    lang='zh' if china else 'en'
+    term='"'+name+'"'
+    filing_sites='(site:sse.com.cn OR site:szse.cn OR site:bse.cn OR site:cninfo.com.cn)' if china else 'site:sec.gov'
+    return [
+        ('eastmoney-news','news','eastmoney',eastmoney_news(name)),
+        ('google-'+lang,'news','rss',google(term+(' 股票' if china else ' stock')+' when:7d',lang)),
+        ('google-filings','filing','rss',google(term+' '+filing_sites+' when:30d',lang)),
+        ('fed','policy','rss','https://www.federalreserve.gov/feeds/press_monetary.xml')]
+
+
+def search_identity(symbol,name):
+    code=symbol.split('.')[0]
+    clean=' '.join(re.sub(r'[^\w .\-]', ' ',name).split())
+    return (clean if clean and name!=symbol else code),code
 
 
 def read_bounded(response):
@@ -157,7 +174,7 @@ def event_row(symbol,source,category,title,summary,url,published,basis):
     return Event(symbol=symbol,source=source,category=category,title=title,summary=summary,url=url,published_at=published,time_basis=basis if published else 'unknown')
 
 
-def parse_feed(raw,symbol,source,category,kind):
+def parse_feed(raw,symbol,source,category,kind,config=None):
     rows=[]
     if kind=='rss':
         if re.search(br'<!\s*(DOCTYPE|ENTITY)',raw,re.I):
@@ -209,10 +226,13 @@ def parse_feed(raw,symbol,source,category,kind):
         if not match: raise ValueError('Invalid Eastmoney response')
         data=json.loads(match[1])
         if data.get('code')!=0: raise ValueError('Eastmoney search failed')
-        name='哔哩哔哩' if symbol=='BILI' else '亨通光电'
+        config=config or CONFIG[symbol]
+        name,code=search_identity(symbol,config['name'])
+        ticker_mention=re.compile(r'(?<![A-Za-z0-9])'+re.escape(code)+r'(?![A-Za-z0-9])',re.I)
         for item in data['result']['cmsArticleWebOld'][:10]:
             title=item.get('title',''); summary=item.get('content','')
-            if name not in compact(title+' '+summary): continue
+            plain=compact(title+' '+summary)
+            if not ticker_mention.search(plain) and (name==code or name.casefold() not in plain.casefold()): continue
             url=item.get('url','')
             u=urlsplit(url)
             if not u.hostname or not u.hostname.endswith('.eastmoney.com'): continue
@@ -360,13 +380,17 @@ def parse_analysis(text,event):
 
 
 class SyncRequest(BaseModel):
-    symbol: Symbol
+    symbol: str = Field(min_length=1,max_length=20)
 class AnalyzeRequest(Connection):
     event_id: str = Field(pattern=r'^[a-f0-9]{64}$')
 
 
-def build_router(path, client_factory=None):
+def build_router(path, client_factory=None, instrument_lookup=None):
     store=Store(path); r=APIRouter()
+    def instrument(symbol):
+        config=instrument_lookup(symbol) if instrument_lookup else CONFIG.get(symbol)
+        if not config: raise HTTPException(404,'请先将股票添加到关注列表。')
+        return config
     def client(): return client_factory() if client_factory else httpx.Client(timeout=httpx.Timeout(15,connect=7),follow_redirects=False,trust_env=False)
     def safe_error(exc):
         if isinstance(exc,httpx.HTTPStatusError): return 'Upstream HTTP '+str(exc.response.status_code)
@@ -374,6 +398,7 @@ def build_router(path, client_factory=None):
         return 'Invalid or unavailable upstream response'
     @r.post('/api/v1/intel/sync')
     def sync(body:SyncRequest):
+        config=instrument(body.symbol)
         contact=os.getenv('FIP_SEC_CONTACT','').strip()
 
         def collect(entry):
@@ -395,20 +420,22 @@ def build_router(path, client_factory=None):
                 with c.stream('POST' if form else 'GET',url,data=form,headers=headers,follow_redirects=False) as response:
                     status=response.status_code
                     response.raise_for_status()
-                    rows=parse_feed(read_bounded(response),body.symbol,source,category,kind)
+                    rows=parse_feed(read_bounded(response),body.symbol,source,category,kind,config)
                 return {'source':source,'status':'ok','http_status':status,'received':len(rows),'inserted':store.add(rows)}
             except Exception as exc:
                 return {'source':source,'status':'failed','http_status':status,'reason':safe_error(exc)}
 
         with client() as c, ThreadPoolExecutor(max_workers=4) as executor:
-            report=list(executor.map(collect,sources(body.symbol)))
+            report=list(executor.map(collect,sources(body.symbol,config)))
         return {'symbol':body.symbol,'sources':report,'warning':'Free sources may be incomplete; no successful source implies no new data, not no events.'}
     @r.get('/api/v1/intel/events')
-    def events(symbol:Symbol,cutoff:str|None=None,limit:int=Query(100,ge=1,le=300),category:Category|None=None):
+    def events(symbol:str,cutoff:str|None=None,limit:int=Query(100,ge=1,le=300),category:Category|None=None):
+        instrument(symbol)
         try: return store.events(symbol,cutoff or stamp(),limit,category)
         except ValueError: raise HTTPException(422,'Invalid cutoff')
     @r.get('/api/v1/intel/features')
-    def features(symbol:Symbol,cutoff:str|None=None):
+    def features(symbol:str,cutoff:str|None=None):
+        instrument(symbol)
         try: return store.features(symbol,cutoff or stamp())
         except ValueError: raise HTTPException(422,'Invalid cutoff')
     @r.post('/api/v1/ai/models')

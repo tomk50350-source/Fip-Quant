@@ -1,0 +1,22 @@
+.watch { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.watchItems { overflow: auto; min-height: 0; }
+.watchItems .tickerLast { padding-right: 2px; }
+.watchItems .tickerText { flex: 1; }
+.watchItems .tickerText small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.watchAdd { align-self: start; margin: 6px 0 12px; }
+.sideFoot { flex: none; }
+.watchDialog { color: var(--head); width: min(420px, calc(100% - 24px)); padding: 0; }
+.watchDialog::backdrop { background: #070b12b8; }
+.watchForm { padding: 0 15px 15px; }
+.watchForm fieldset { display: grid; gap: 12px; border: 0; min-width: 0; margin: 0; padding: 0; }
+.watchForm label { display: grid; gap: 5px; font-size: 12px; color: var(--sub); }
+.watchForm :is(input, select) { color: var(--head); background: #0d131d; color-scheme: dark; width: 100%; min-width: 0; border: 1px solid #344158; padding: 8px; border-radius: 7px; font: inherit; }
+.watchForm :is(input, select):focus-visible { outline: 2px solid #aeb8ff; outline-offset: 2px; }
+.watchForm p { margin: 12px 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+@media (max-width: 850px) {
+  .watch { flex-direction: row; align-items: center; }
+  .watchItems { display: flex; gap: 3px; }
+  .watchItems .ticker { flex: none; }
+  .watchAdd { flex: none; align-self: center; margin: 0; padding: 6px; }
+  .watchAdd span { display: none; }
+}

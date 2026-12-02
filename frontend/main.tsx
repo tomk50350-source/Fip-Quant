@@ -6,10 +6,11 @@ import {Activity,Archive,ArrowDownRight,ArrowUpRight,ChartNoAxesCombined,Chevron
 import {api} from './api';
 import {GatewaySettings, MarketIntel, newProfile, type Profile} from './intelligence';
 import './style.css';
+import {AddInstrumentDialog, Watchlist, type Instrument} from './watchlist';
 
 const pages=[['预测中心',ChartNoAxesCombined],['市场情报',Radio],['历史验证',History],['模型实验室',FlaskConical],['系统设置',Settings2]] as const;
 const modes=[1,3,5,20];
-const meta:any={'BILI':{name:'哔哩哔哩',market:'NASDAQ',currency:'USD',region:'US'},'600487.SH':{name:'亨通光电',market:'上交所',currency:'CNY',region:'CN'}};
+const selectionKey='fip.selectedInstrument';
 const fixed=(x:any,n=2)=>typeof x==='number'&&Number.isFinite(x)?x.toFixed(n):'—';
 const pct=(x:any,n=2)=>typeof x==='number'&&Number.isFinite(x)?(x*100).toFixed(n)+'%':'—';
 const signed=(x:number)=> (x>0?'+':'')+pct(x);
@@ -47,17 +48,20 @@ function BackLines({points=[]}:{points:any[]}){
 }
 const signalStub=[['基本面','缺少点时财报'],['量价因子','动量、波动、成交量'],['事件驱动','缺少历史事件'],['宏观政策','同市场指数对照'],['数学统计','Elastic Net、Logistic'],['机器学习','梯度提升树']];
 function App(){
- const [page,setPage]=useState(location.pathname==='/intel'?1:0),[symbol,setSymbol]=useState('BILI'),[h,setH]=useState(1),[range,setRange]=useState(90);
+ const [page,setPage]=useState(location.pathname==='/intel'?1:0),[h,setH]=useState(1),[range,setRange]=useState(90);
+ const [selected,setSelected]=useState(()=>{try{return localStorage.getItem(selectionKey);}catch{return null;}});
+ const [adding,setAdding]=useState(false);
  const [profiles,setProfiles]=useState([newProfile(1)]);
  const nextProfile=useRef(2);
- const [data,setData]=useState<any>(null),[research,setResearch]=useState<any>(null),[list,setList]=useState<any[]>([]),[runs,setRuns]=useState<any[]>([]);
+ const [data,setData]=useState<any>(null),[research,setResearch]=useState<any>(null),[list,setList]=useState<Instrument[]>([]),[runs,setRuns]=useState<any[]>([]);
  const [error,setError]=useState(''),[busy,setBusy]=useState(''),[notice,setNotice]=useState(''),[tick,setTick]=useState(0);
  const [view,setView]=useState<any>(null);
  const file=useRef<HTMLInputElement>(null);
- const m=meta[symbol];
- const r=research?.symbol===symbol&&research.horizon===h?research:null;
- const d=data?.symbol===symbol?data:null;
- const current=view?.symbol===symbol&&view?.horizon===h?view:r;
+ const m=list.find(item=>item.symbol===selected)??list[0];
+ const symbol=m?.symbol;
+ const r=research&&research.symbol===symbol&&research.horizon===h?research:null;
+ const d=data&&data.symbol===symbol?data:null;
+ const current=view&&view.symbol===symbol&&view.horizon===h?view:r;
  const s=current?.snapshot;
  const bars=d?.bars||[];
  const last=bars.at(-1), prior=bars.at(-2);
@@ -67,13 +71,22 @@ function App(){
   api('/instruments').then(x=>active&&setList(x)).catch(e=>active&&setError(e.message));
   return()=>{active=false};
  },[tick]);
- useEffect(()=>{let active=true;setView(null);
+ useEffect(()=>{if(!symbol)return;let active=true;setView(null);
   Promise.all([api('/market/'+symbol),api('/research/'+symbol+'/'+h),api('/experiments?symbol='+symbol)])
    .then(([d,r,a])=>{if(active){setData(d);setResearch(r.result?{...r.result,stale:r.stale}:null);setRuns(a);}})
    .catch(e=>active&&setError(e.message));
   return()=>{active=false};
  },[symbol,h,tick]);
- function select(t:string){setError('');setNotice('');setSymbol(t);}
+ function select(t:string){
+  setError('');setNotice('');
+  if(t!==symbol){setView(null);setRuns([]);}
+  setSelected(t);
+  try{localStorage.setItem(selectionKey,t);}catch{/* Selection still works with browser storage disabled. */}
+ }
+ function addInstrument(item:Instrument){
+  setList(items=>items.some(existing=>existing.symbol===item.symbol)?items:[...items,item]);
+  select(item.symbol);setAdding(false);setTick(t=>t+1);setNotice('已添加 '+item.name);
+ }
  function updateProfile(profile:Profile){setProfiles(items=>items.map(item=>item.id===profile.id?profile:item));}
  function addProfile(){
   const profile=newProfile(nextProfile.current++);
@@ -106,13 +119,19 @@ function App(){
  const span=(n:number)=>n+' 日';
  function changeH(n:number){setError('');setNotice('');setH(n);}
  function horizon(){return <div className="seg" aria-label="研究周期">{modes.map(n=><button key={n} aria-pressed={n===h} disabled={!!busy} onClick={()=>changeH(n)}>{span(n)}</button>)}</div>}
+ if(!m) return <main className="content"><h1>FIP Quant</h1>{error?<><p role="alert">{error}</p><button className="ghost" onClick={()=>{setError('');setTick(t=>t+1)}}>重新读取</button></>:<p role="status">读取关注标的…</p>}</main>;
+ const publicLinks=[
+  ['公司公告与财报查询',m.news,symbol==='BILI'?'Bilibili 投资者关系':symbol==='600487.SH'?'上海证券交易所':m.region==='CN'?'巨潮资讯':'SEC EDGAR'],
+  ...(symbol==='BILI'?[['披露索引','https://www.sec.gov/edgar/browse/?CIK=1723690','SEC EDGAR']]:symbol==='600487.SH'?[['披露索引','https://www.cninfo.com.cn/','巨潮资讯']]:[]),
+  m.region==='CN'?['政策与宏观','https://sousuo.www.gov.cn/zcwjk/','国务院政策文件库']:['政策与宏观','https://www.federalreserve.gov/newsevents.htm','美联储'],
+ ];
  const feel=delta===null?'':delta>=0?(m.region==='CN'?'riseCN':'gain'):(m.region==='CN'?'gain':'riseCN');
  return <div className="app">
  <aside className="sidebar">
   <div className="brand"><div className="logo"><Activity size={23}/></div><div><b>FIP Quant</b><span>RESEARCH TERMINAL</span></div><em>2.0</em></div>
   <div className="section-label">工作空间</div>
   <nav>{pages.map(([label,Icon],i)=><button key={label} className={page===i?'selected':''} aria-current={page===i?'page':undefined} onClick={()=>{setPage(i);setError('');setNotice('')}}><Icon size={17}/><span>{label}</span>{page===i&&<ChevronRight size={14} className="chev"/>}</button>)}</nav>
-  <div className="watch"><div className="section-label">关注标的 <span>02</span></div>{Object.keys(meta).map((t,i)=>{const z=list.find(l=>l.symbol===t);return <button className={'ticker '+(t===symbol?'active':'')} key={t} onClick={()=>select(t)} disabled={!!busy}><span className={'tile t'+i}>{i?'H':'B'}</span><span className="tickerText"><b>{t}</b><small>{meta[t].name}</small></span><span className="tickerLast">{fixed(z?.last)}</span></button>})}</div>
+  <Watchlist items={list} selected={symbol} select={select} add={()=>setAdding(true)} disabled={!!busy}/>
   <div className="sideFoot"><div className="statusDot"/> <div><b>本地研究模式</b><small>不连接证券账户</small></div><ShieldCheck size={16}/></div>
  </aside>
  <main>
@@ -140,9 +159,9 @@ function App(){
     <div className="note"><ShieldCheck size={16}/><span>{s?'依据 '+s.as_of+' 收盘快照。'+current.label+'。':'研究结果不是实时预测或买卖建议。尚未运行的模型不显示分数。'}</span></div>
    </>}
    {page===1&&<>
-    <MarketIntel key={symbol} symbol={symbol} profiles={profiles} openSettings={()=>setPage(4)}/>
+    <MarketIntel key={symbol} symbol={m.symbol} profiles={profiles} openSettings={()=>setPage(4)}/>
     <section className="panel stand"><div className="panelTop"><div><h2>公开来源入口</h2></div><Radio size={19}/></div>
-     {[['公司公告与财报',d?.config?.news||(symbol==='BILI'?'https://ir.bilibili.com/financial-information/quarterly-results':'https://www.sse.com.cn/assortment/stock/list/info/announcement/index.shtml?productId=600487'),symbol==='BILI'?'Bilibili 投资者关系':'上海证券交易所'],['披露索引',symbol==='BILI'?'https://www.sec.gov/edgar/browse/?CIK=1723690':'https://www.cninfo.com.cn/',symbol==='BILI'?'SEC EDGAR':'巨潮资讯'],['政策与宏观',symbol==='BILI'?'https://www.federalreserve.gov/newsevents.htm':'https://sousuo.www.gov.cn/zcwjk/',symbol==='BILI'?'美联储':'国务院政策文件库']].map(([name,url,source])=><a key={name} className="sourceRow" href={url} target="_blank" rel="noreferrer"><Radio size={17}/><b>{name}</b><span>{source}</span><ArrowUpRight size={16}/></a>)}
+     {publicLinks.map(([name,url,source])=><a key={name} className="sourceRow" href={url} target="_blank" rel="noreferrer"><Radio size={17}/><b>{name}</b><span>{source}</span><ArrowUpRight size={16}/></a>)}
     </section>
    </>}
    {page===2&&<><div className="strip"><div className="label"><span className="dot violet"/> 样本外回测 {view&&<span className="tag">旧快照 {sh(view.run_id)}</span>}</div>{horizon()}</div>
@@ -182,6 +201,7 @@ function App(){
    <footer><span>FIP QUANT 2.0 / RESEARCH CORE</span><span>历史回放 · 不构成投资建议</span></footer>
   </div>
  </main>
+ {adding&&<AddInstrumentDialog onAdd={addInstrument} onDismiss={()=>setAdding(false)}/>}
  </div>
 }
 function Kpi({label,val,foot,icon:Icon,accent,compact}:any){
