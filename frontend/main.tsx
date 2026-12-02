@@ -203,7 +203,7 @@ function App(){
     </section>
     <section className="panel stand"><div className="panelTop"><div><h2>本机运行边界</h2><small>仅研究，不连接实盘交易账户</small></div><Settings2 size={18}/></div><div className="settingContent">
      <dl><dt>数学计算</dt><dd>本地 CPU · 使用保存的行情</dd><dt>研究数据</dt><dd>SQLite 快照 · 支持离线回测</dd><dt>情报同步</dt><dd>在市场情报页手动同步</dd><dt>后端接口</dt><dd><a href="/api/docs" target="_blank" rel="noreferrer">OpenAPI <ArrowUpRight size={12}/></a></dd></dl><p>源站失败会保留已保存的日线，或可导入自己的可信 CSV。历史模拟不代表真实成交，不校准交易策略收益。</p></div>
-    </section></div><DailyForecastPanel key={symbol} symbol={m.symbol} settings/><PersistentGatewaySettings symbol={m.symbol}/>
+    </section></div><DailyForecastPanel key={symbol} symbol={m.symbol} settings/><PersistentGatewaySettings/>
     <details className="v04Legacy"><summary>使用临时 API 连接</summary><GatewaySettings profiles={profiles} update={updateProfile} add={addProfile} remove={removeProfile}/></details></>}
    <footer><span>FIP QUANT 2.0 / RESEARCH CORE</span><span>历史回放 · 不构成投资建议</span></footer>
   </div>

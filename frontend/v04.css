@@ -7,6 +7,9 @@
 .v04Route { display: grid; grid-template-columns: minmax(88px,.8fr) 1fr 1.5fr 1fr auto; align-items: end; gap: 8px; margin: 10px 0; min-width: 0; }
 .v04Route strong { font-size: 12px; align-self: center; }
 .v04Route small { grid-column: 2 / -1; color: var(--teal); }
+.v04ModelPicker { display: grid; min-width: 0; gap: 6px; }
+.v04ModelPicker label { min-width: 0; }
+.v04ModelPicker :is(select,input) { width: 100%; }
 .v04Agent, .v04Filing { border-top: 1px solid var(--edge); margin-top: 10px; padding-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
 .v04Agent summary, .v04Filing summary { cursor: pointer; padding: 3px 0; }
 .v04Filing small { color: var(--muted); }
