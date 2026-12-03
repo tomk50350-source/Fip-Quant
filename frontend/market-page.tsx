@@ -10,8 +10,14 @@ const sections = [
   {id: 'policy', title: '政策动态'},
 ] as const;
 type Category = typeof sections[number]['id'];
+const newsScopes = [
+  {id:'all', label:'全部来源'}, {id:'domestic', label:'国内渠道'}, {id:'overseas', label:'海外渠道'},
+  {id:'english', label:'英文收录渠道'}, {id:'media', label:'已识别海外媒体'},
+] as const;
+type Scope = typeof newsScopes[number]['id'];
 const sources: Record<string, string> = {
   'google-en': 'Google 新闻 · 英文', 'google-zh': 'Google 新闻 · 中文', 'google-filings': 'Google 公告索引',
+  'yahoo-finance-en': 'Yahoo 财经 · 英文',
   'google-policy-cn': 'Google 政策索引', 'sec-edgar': '美国证监会', fed: '美联储', gdelt: 'GDELT',
   'eastmoney-news': '东方财富', cninfo: '巨潮资讯', 'gov-cn': '中国政府网', 'nppa-cn': '国家新闻出版署',
   'sina-news': '新浪财经', 'bilibili-ir': '哔哩哔哩投资者关系', 'bilibili-ir-index': '哔哩哔哩财报目录',
@@ -25,10 +31,13 @@ const fieldNames: Record<string, string> = {
 type NewsItem = {
   id: string; source: string; title: string; summary: string; url: string; published_at: string | null;
   captured_at: string; time_basis: string; reported_date?: string; source_links?: {source: string; url: string}[];
+  origin?: {publisher: string|null; media: string|null; platform:boolean; host: string|null; basis: 'feed'|'link'|'title'|null};
 };
+type NewsPage = {items:NewsItem[]; counts:Record<Scope,number>; has_more:boolean; cutoff:string};
 type Metric = {metric: string; value: number; unit: string; basis: string; evidence: string};
 type Filing = {id: string; provider: string; title: string; period: string; reported_date?: string; observed_at: string; metrics: Metric[]; url: string; body: string};
-type Receipt = {source: string; status: 'ok' | 'failed' | 'skipped'; reason?: string; http_status?: number; inserted?: number; retry_at?: string};
+type Receipt = {source: string; status: 'ok' | 'failed' | 'skipped'; reason?: string; http_status?: number; received?:number; relevant?:number; inserted?: number; retry_at?: string};
+type SourceStatus = {source:string; category:Category; collected_at:string|null; attempts:Receipt[]};
 type Interpretation = {agent: string; id:string; based_on?:string; event_id: string; result: {reasoning?: string; verdict?: string; reason?: string; evidence: string}};
 const dayTime = (value: string) => new Date(value).toLocaleString('zh-CN', {year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 const errorText = (error: unknown) => error instanceof Error ? error.message : '本机服务暂时无法连接。';
@@ -49,12 +58,34 @@ function dateLabel(item: NewsItem) {
   return item.published_at ? (prefix??'来源标注')+' '+dayTime(item.published_at) : '采集于 '+dayTime(item.captured_at);
 }
 function receiptText(item:Receipt) {
-  if (item.status==='ok') return typeof item.inserted==='number'?'已更新，新增 '+item.inserted+' 条':'已读取';
-  if (item.retry_at) return '来源暂时限流，可在 '+dayTime(item.retry_at)+' 后重试';
+  if (item.status==='ok') {
+    if (item.received===0) return '来源返回 0 条记录';
+    const counts=[item.received!=null?'读取 '+item.received+' 条':'',item.relevant!=null?'相关 '+item.relevant+' 条':'',item.inserted!=null?'新增 '+item.inserted+' 条':''];
+    return counts.filter(Boolean).join('，')||'已读取';
+  }
+  if (item.http_status===429 || /rate (limit|backoff)/i.test(item.reason??'')) return '来源限流'+(item.http_status?'（HTTP '+item.http_status+'）':'')+(item.retry_at?'，可在 '+dayTime(item.retry_at)+' 后重试':'');
   if (item.reason?.includes('FIP_SEC_CONTACT')) return '缺少 SEC 联系邮箱，已跳过';
-  if (item.http_status) return '来源暂时无法读取（HTTP '+item.http_status+'）';
+  if (item.http_status===200 && item.reason==='Invalid source response format') return 'HTTP 200，返回内容格式无法解析';
+  if (item.http_status===200 && item.reason==='Invalid or unavailable upstream response') return 'HTTP 200，未取得可用记录';
   if (item.reason?.toLowerCase().includes('timeout')) return '连接超时';
+  if (item.http_status) return '来源暂时无法读取（HTTP '+item.http_status+'）';
   return item.status==='skipped'?'本轮已跳过':'暂时无法读取';
+}
+function SourceUpdates({symbol,category,cutoff,revision}:{symbol:string;category:Category;cutoff:string;revision:number}) {
+  const [records,setRecords]=useState<SourceStatus[]|null>(null),[error,setError]=useState('');
+  useEffect(()=>{
+    let active=true;setError('');setRecords(null);
+    const params=new URLSearchParams({symbol});
+    if(cutoff)params.set('cutoff',new Date(cutoff).toISOString());
+    api('/intel/source-status?'+params).then(data=>{if(active)setRecords(data);}).catch(e=>{if(active)setError(errorText(e));});
+    return ()=>{active=false;};
+  },[symbol,cutoff,revision]);
+  return <details className="sr-disclosure sr-receipt"><summary>查看各渠道最近更新结果 <ChevronDown size={15}/></summary>
+    {error?<p role="alert">{error}</p>:!records?<p role="status">正在读取更新记录…</p>:
+      <ul>{records.filter(row=>row.category===category).map(row=><li key={row.source}><strong>{sourceName(row.source)}</strong>
+        {row.collected_at&&<time dateTime={row.collected_at}>{dayTime(row.collected_at)}</time>}
+        {row.attempts.length?row.attempts.map((attempt,i)=><span key={i}>{receiptText(attempt)}</span>):<span>还没有采集记录</span>}</li>)}</ul>}
+  </details>;
 }
 function EventDetail({item,symbol,historical,saved}:{item:NewsItem;symbol:string;historical:boolean;saved:Interpretation[]}) {
   const [consent,setConsent]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -88,6 +119,49 @@ function EventDetail({item,symbol,historical,saved}:{item:NewsItem;symbol:string
     </div>
   </details>;
 }
+function Article({item,symbol,historical,saved}:{item:NewsItem;symbol:string;historical:boolean;saved:Interpretation[]}) {
+  const origin=item.origin;
+  const credit=origin?.basis==='title'?'标题署名':origin?.basis==='link'?'链接指向':'来源标注';
+  const publisher=origin?.media||(origin?.basis==='link'?origin.host:origin?.publisher);
+  return <article>
+    <div className="sr-meta">{sourceName(item.source)}{publisher&&' · '+credit+' '+publisher+(origin?.platform?'（财经平台）':'')} <span>·</span> {dateLabel(item)}</div>
+    <h3><a href={item.url} target="_blank" rel="noreferrer">{item.title} <ArrowUpRight size={16}/></a></h3>
+    {item.summary&&item.summary!==item.title&&<p>{item.summary}</p>}
+    <EventDetail item={item} symbol={symbol} historical={historical} saved={saved}/>
+  </article>;
+}
+function NewsResults({symbol,cutoff,scope,changeScope,saved}:{symbol:string;cutoff:string;scope:Scope;changeScope:(s:Scope)=>void;saved:Interpretation[]}) {
+  const [page,setPage]=useState<NewsPage|null>(null),[more,setMore]=useState(false),[error,setError]=useState('');
+  const [retry,setRetry]=useState(0);
+  useEffect(()=>{
+    const params=new URLSearchParams({symbol,scope,limit:'6'});
+    if(cutoff)params.set('cutoff',new Date(cutoff).toISOString());
+    let active=true;setError('');
+    api('/intel/news?'+params).then(data=>{if(active)setPage(data);}).catch(e=>{if(active)setError(errorText(e));});
+    return ()=>{active=false;};
+  },[symbol,scope,cutoff,retry]);
+  async function loadMore() {
+    if(!page||more) return;
+    setMore(true);setError('');
+    const params=new URLSearchParams({symbol,scope,limit:'12',offset:String(page.items.length),cutoff:page.cutoff});
+    try {
+      const result:NewsPage=await api('/intel/news?'+params);
+      setPage({...result,items:[...page.items,...result.items]});
+    }catch(e){setError(errorText(e));}finally{setMore(false);}
+  }
+  return <><div className="sr-news-scope"><label>新闻来源 <select value={scope} onChange={e=>changeScope(e.target.value as Scope)}>
+    {newsScopes.map(({id,label})=><option key={id} value={id}>{label}{page?'（'+page.counts[id]+'）':''}</option>)}</select></label>
+    {page&&scope==='all'&&page.counts.overseas>0&&<button className="sr-text-button" onClick={()=>changeScope('overseas')}>查看 {page.counts.overseas} 条海外渠道新闻 <ArrowUpRight size={15}/></button>}
+  </div>
+    {scope==='overseas'&&<p className="sr-scope-note">来自 Google 新闻、Yahoo 财经和 GDELT 等海外渠道，其中也可能有中文媒体的报道。</p>}
+    {scope==='english'&&<p className="sr-scope-note">这里汇集 Google 新闻英文版和 Yahoo 财经英文频道。每条资讯都标出收录渠道，以及可查的署名或链接网站。</p>}
+    {scope==='media'&&<p className="sr-scope-note">按报道链接或渠道提供的媒体域名识别发布方。标题署名和转载关系可在原文核对。</p>}
+    {error&&<p role="alert" className="sr-message warn">{error} <button className="sr-text-button" onClick={()=>page?loadMore():setRetry(x=>x+1)}>重试</button></p>}
+    {page?<>{!page.items.length?<p className="sr-empty">{cutoff?'这个时点还没有已采集的记录。':scope==='media'?'已保存的报道里，暂时没有能据域名识别的海外媒体。':scope==='overseas'?'暂时没有收录到这只股票的海外渠道报道。可展开上方的渠道更新结果查阅原因。':'这个范围暂时没有已采集的新闻。'}</p>:
+      <div className="sr-stream">{page.items.map(item=><Article key={item.id} item={item} symbol={symbol} historical={!!cutoff} saved={saved}/>)}
+      {page.has_more&&<button className="sr-more" disabled={more} onClick={loadMore}>{more?'正在读取…':'查看更多'} <ChevronDown size={15}/></button>}</div>}</>:!error&&<p role="status" className="sr-empty">正在读取新闻…</p>}
+  </>;
+}
 function FilingList({records}:{records:Filing[]}) {
   const [limit,setLimit]=useState(3);
   return <>{records.slice(0,limit).map(row=><details className="sr-filing" key={row.id}>
@@ -101,11 +175,13 @@ function FilingList({records}:{records:Filing[]}) {
     </div>
   </details>)}{records.length>limit&&<button className="sr-more" onClick={()=>setLimit(limit+5)}>查看更多财报 <ChevronDown size={15}/></button>}</>;
 }
-export function MarketPage({instrument}:{instrument:Instrument}) {
-  return <MarketContent key={instrument.symbol} instrument={instrument}/>;
+type MarketPageProps = {instrument:Instrument; initialNewsScope?:'all'|'overseas'|'english'};
+export function MarketPage({instrument,initialNewsScope='all'}:MarketPageProps) {
+  return <MarketContent key={instrument.symbol+initialNewsScope} instrument={instrument} initialNewsScope={initialNewsScope}/>;
 }
-function MarketContent({instrument}:{instrument:Instrument}) {
+function MarketContent({instrument,initialNewsScope='all'}:MarketPageProps) {
   const {symbol}=instrument;
+  const [scope,setScope]=useState<Scope>(initialNewsScope);
   const [category,setCategory]=useState<Category>('news'),[cutoff,setCutoff]=useState(''),[filterOpen,setFilterOpen]=useState(false);
   const [limit,setLimit]=useState(6),[events,setEvents]=useState<NewsItem[]|null>(null),[filings,setFilings]=useState<Filing[]|null>(null);
   const [eventError,setEventError]=useState(''),[filingError,setFilingError]=useState('');
@@ -119,8 +195,10 @@ function MarketContent({instrument}:{instrument:Instrument}) {
     const params=new URLSearchParams({symbol});
     if(cutoff && Number.isFinite(Date.parse(cutoff))) params.set('cutoff',new Date(cutoff).toISOString());
     if(financials && supportsFilings) api('/fundamentals?body=true&'+params).then(rows=>{if(current)setFilings(rows);}).catch(e=>{if(current)setFilingError(errorText(e));});
-    params.set('category',category);params.set('limit','100');
-    api('/intel/events?'+params).then(rows=>{if(current)setEvents(rows);}).catch(e=>{if(current)setEventError(errorText(e));});
+    if(category!=='news'){
+      params.set('category',category);params.set('limit','100');
+      api('/intel/events?'+params).then(rows=>{if(current)setEvents(rows);}).catch(e=>{if(current)setEventError(errorText(e));});
+    }
     return ()=>{current=false;};
   },[symbol,category,cutoff,revision,financials,supportsFilings]);
   useEffect(()=>{
@@ -135,7 +213,7 @@ function MarketContent({instrument}:{instrument:Instrument}) {
     const targets=['/intel/sync',...(financials&&supportsFilings?['/fundamentals/sync']:[])];
     try {
       const results=await Promise.allSettled(targets.map(path=>api(path,{symbol})));
-      const reports=results.flatMap(result=>result.status==='fulfilled'?result.value.sources:[]);
+      const reports=results.flatMap((result,index)=>index>0 && result.status==='fulfilled'?result.value.sources:[]);
       setReceipts(reports);
       const failure=results.find(item=>item.status==='rejected');
       if(failure?.status==='rejected')setSyncError(errorText(failure.reason));
@@ -154,20 +232,17 @@ function MarketContent({instrument}:{instrument:Instrument}) {
         {cutoff&&<button className="sr-text-button" onClick={()=>setCutoff('')}>返回最新资料</button>}</div>}
       {cutoff&&<p className="sr-message"><CalendarDays size={16}/>当前显示截至 {dayTime(cutoff)} 已采集的资料。</p>}
       {syncError&&<p className="sr-message warn" role="alert">{syncError}</p>}
+      <SourceUpdates symbol={symbol} category={category} cutoff={cutoff} revision={revision}/>
       {receipts&&receipts.length>0&&<details className="sr-disclosure sr-receipt"><summary><span role="status">本次已读取 {receipts.filter(r=>r.status==='ok').length}/{receipts.length} 项来源</span><ChevronDown size={15}/></summary>
         <ul>{receipts.map((r,i)=><li key={r.source+i}>{sourceName(r.source)} · {receiptText(r)}</li>)}</ul></details>}
       {financials&&<div className="sr-filings"><h3>官方财报</h3>
         {filingError?<p role="alert">{filingError}</p>:!supportsFilings?<p>这只股票暂未接入财报正文。可以从下方公告或官方入口查看原文。</p>:!filings?<p role="status">正在读取官方财报…</p>
           :filings.length?<FilingList key={cutoff} records={filings}/>:<p>这个时点还没有已保存的官方财报。</p>}</div>}
       {financials&&<h3 className="sr-stream-title">公告索引</h3>}
-      {eventError?<p className="sr-empty" role="alert">{eventError} <button className="sr-text-button" onClick={()=>setRevision(x=>x+1)}>重试</button></p>
+      {category==='news'?<NewsResults key={[scope,cutoff,revision].join('|')} symbol={symbol} scope={scope} changeScope={setScope} cutoff={cutoff} saved={saved}/>:
+      eventError?<p className="sr-empty" role="alert">{eventError} <button className="sr-text-button" onClick={()=>setRevision(x=>x+1)}>重试</button></p>
         :events===null?<p className="sr-empty" role="status">正在读取{currentSection.title}…</p>:!events.length?<p className="sr-empty">{cutoff?'这个时点还没有已采集的记录。':'暂时没有已采集的记录，可以更新后再看。'}</p>
-        :<div className="sr-stream">{events.slice(0,limit).map(item=><article key={item.id}>
-          <div className="sr-meta">{sourceName(item.source)} <span>·</span> {dateLabel(item)}</div>
-          <h3><a href={item.url} target="_blank" rel="noreferrer">{item.title} <ArrowUpRight size={16}/></a></h3>
-          {item.summary&&item.summary!==item.title&&<p>{item.summary}</p>}
-          <EventDetail key={item.id+cutoff} item={item} symbol={symbol} historical={!!cutoff} saved={saved}/>
-        </article>)}{events.length>limit&&<button className="sr-more" onClick={()=>setLimit(limit+6)}>查看更多 <ChevronDown size={15}/></button>}</div>}
+        :<div className="sr-stream">{events.slice(0,limit).map(item=><Article key={item.id+cutoff} item={item} symbol={symbol} historical={!!cutoff} saved={saved}/>)}{events.length>limit&&<button className="sr-more" onClick={()=>setLimit(limit+6)}>查看更多 <ChevronDown size={15}/></button>}</div>}
     </section>
     <section className="sr-card sr-source-panel"><div className="sr-section-title"><BookOpen size={21}/><h2>官方来源</h2></div>
       <div className="sr-source-links"><a href={instrument.news} target="_blank" rel="noreferrer">公司公告与财报 <ArrowUpRight size={15}/></a>

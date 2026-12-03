@@ -23,9 +23,10 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from typing import Literal
-from .market import CONFIG
+from .market import CONFIG, instrument_config
 from .network import SystemProxyUnavailable, outbound_client, configured_route
-from .event_quality import collapse_events, stock_relevance
+from .event_quality import collapse_events, platform_credit_only, stock_relevance
+from .news_sources import ENGLISH_CHANNELS, provenance
 from .public_feeds import GOV, GOV_ARCHIVE, NPPA, SINA, fed_policy_links, gov_archive_links, policy_links
 
 Category = Literal['news', 'filing', 'policy']
@@ -82,6 +83,8 @@ class Event(BaseModel):
     url: str = Field(min_length=8, max_length=4000)
     published_at: str | None = Field(default=None, max_length=100)
     reported_date: date | None = None
+    publisher: str | None = Field(default=None, max_length=200)
+    publisher_url: str | None = Field(default=None, max_length=4000)
     time_basis: Literal['publisher_reported', 'provider_reported', 'provider_seen', 'official_acceptance', 'unknown'] = 'unknown'
 
 
@@ -118,14 +121,18 @@ def eastmoney_news(name, page=1):
 
 
 def sources(symbol, config=None):
+    ticker=(config or {}).get('ticker') or instrument_config(symbol)['ticker']
+    yahoo=('yahoo-finance-en','news','rss','https://feeds.finance.yahoo.com/rss/2.0/headline?'+
+           urlencode({'s':ticker,'region':'US','lang':'en-US'}))
     if symbol == 'BILI':
         terms = '(Bilibili OR 哔哩哔哩)'
         return [
             ('gov-cn','policy','official-policy',GOV),
             ('nppa-cn','policy','official-policy',NPPA),
             ('eastmoney-news','news','eastmoney',eastmoney_news('哔哩哔哩')),
-            ('google-en','news','rss',google('Bilibili stock advertising gaming when:7d','en')),
-            ('google-zh','news','rss',google('哔哩哔哩 财报 游戏 广告 when:7d','zh')),
+            ('google-en','news','rss',google('Bilibili (earnings OR revenue OR shares OR advertising OR buyback OR rating) when:30d','en')),
+            yahoo,
+            ('google-zh','news','rss',google('哔哩哔哩 (财报 OR 营收 OR 股价 OR 广告 OR 业绩 OR 回购 OR 评级) when:30d','zh')),
             ('gdelt','news','gdelt','https://api.gdeltproject.org/api/v2/doc/doc?' + urlencode({'query':terms,'mode':'ArtList','format':'json','maxrecords':30,'timespan':'7d','sort':'DateDesc'})),
             ('sec-edgar','filing','sec','https://data.sec.gov/submissions/CIK0001723690.json'),
             ('fed','policy','rss','https://www.federalreserve.gov/feeds/press_monetary.xml'),
@@ -135,21 +142,26 @@ def sources(symbol, config=None):
         ('sina-news','news','sina',SINA),
         ('cninfo','filing','cninfo',CNINFO_QUERY),
         ('eastmoney-news','news','eastmoney',eastmoney_news('亨通光电')),
-        ('google-zh','news','rss',google('亨通光电 光通信 海缆 when:7d','zh')),
+        ('google-zh','news','rss',google('亨通光电 when:30d','zh')),
+        ('google-en','news','rss',google('("Hengtong Optic-Electric" OR "Hengtong Optic" OR "600487") when:30d','en')),
+        yahoo,
         ('gdelt','news','gdelt','https://api.gdeltproject.org/api/v2/doc/doc?' + urlencode({'query':'("Hengtong" OR "亨通光电")','mode':'ArtList','format':'json','maxrecords':30,'timespan':'7d','sort':'DateDesc'})),
         ('google-filings','filing','rss',google('亨通光电 (site:sse.com.cn OR site:cninfo.com.cn) when:30d','zh')),
         ('google-policy-cn','policy','rss',google('(光通信 OR 算力 OR 海上风电) (site:gov.cn OR site:miit.gov.cn OR site:ndrc.gov.cn) when:30d','zh')),
         ('fed','policy','rss','https://www.federalreserve.gov/feeds/press_monetary.xml')]
 
-    name, _ = search_identity(symbol,config['name'])
+    name, code = search_identity(symbol,config['name'])
     china=config['region']=='CN'
     lang='zh' if china else 'en'
     term='"'+name+'"'
+    english='("'+name+'" OR "'+code+'") when:30d' if name!=code else '"'+code+'" stock when:30d'
     filing_sites='(site:sse.com.cn OR site:szse.cn OR site:bse.cn OR site:cninfo.com.cn)' if china else 'site:sec.gov'
     return [
         *([('gov-cn','policy','official-policy',GOV),('sina-news','news','sina',SINA)] if china else []),
         ('eastmoney-news','news','eastmoney',eastmoney_news(name)),
-        ('google-'+lang,'news','rss',google(term+(' 股票' if china else ' stock')+' when:7d',lang)),
+        *([('google-zh','news','rss',google(term+' 股票 when:30d','zh'))] if china else []),
+        ('google-en','news','rss',google(english,'en')),
+        yahoo,
         ('google-filings','filing','rss',google(term+' '+filing_sites+' when:30d',lang)),
         ('fed','policy','rss','https://www.federalreserve.gov/feeds/press_monetary.xml')]
 
@@ -184,6 +196,10 @@ def event_row(symbol,source,category,title,summary,url,published,basis):
     return Event(symbol=symbol,source=source,category=category,title=title,summary=summary,url=url,published_at=published,time_basis=basis if published else 'unknown')
 
 
+class SourceRateLimit(ValueError):
+    pass
+
+
 def parse_feed(raw,symbol,source,category,kind,config=None):
     rows=[]
     if kind=='rss':
@@ -192,13 +208,22 @@ def parse_feed(raw,symbol,source,category,kind,config=None):
         tree=ET.fromstring(raw)
         channel=tree.find('channel')
         if tree.tag!='rss' or channel is None: raise ValueError('Invalid RSS feed')
-        basis='provider_reported' if source.startswith('google-') else 'publisher_reported'
+        basis='provider_reported' if source.startswith('google-') or source=='yahoo-finance-en' else 'publisher_reported'
         for node in channel.findall('item')[:60]:
             row=event_row(symbol,source,category,node.findtext('title',''),node.findtext('description',''),node.findtext('link',''),node.findtext('pubDate'),basis)
+            credit=node.find('source')
+            if row and credit is not None:
+                row.publisher=compact(credit.text or '')[:200] or None
+                url=credit.get('url','')
+                row.publisher_url=url if valid_link(url) else None
             if row: rows.append(row)
     elif kind=='gdelt':
+        if re.match(rb'\s*(please limit (?:your )?(?:requests|queries)|too many requests|rate limit)',raw,re.I):
+            raise SourceRateLimit()
         data=json.loads(raw)
-        for item in data.get('articles',[])[:60]:
+        if not isinstance(data,dict) or not isinstance(data.get('articles'),list):
+            raise ValueError('Invalid GDELT article list')
+        for item in data['articles'][:60]:
             seen=item.get('seendate','')
             try: seen=stamp(datetime.strptime(seen,'%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc))
             except (ValueError, TypeError): seen=None
@@ -290,6 +315,7 @@ class Store:
             CREATE INDEX IF NOT EXISTS intel_analysis_lookup ON intel_analyses(event_id,created_at);
             CREATE TABLE IF NOT EXISTS intel_sync_log(
                 id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, collected_at TEXT NOT NULL, result TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS intel_sync_lookup ON intel_sync_log(symbol,collected_at DESC,id DESC);
             CREATE TABLE IF NOT EXISTS intel_source_backoff(
                 source TEXT PRIMARY KEY, retry_at TEXT NOT NULL, failures INTEGER NOT NULL);
             CREATE TRIGGER IF NOT EXISTS intel_event_no_update BEFORE UPDATE ON intel_events BEGIN SELECT RAISE(ABORT,'immutable event'); END;
@@ -308,7 +334,8 @@ class Store:
         with self.connect() as c:
             for event in events:
                 if not valid_link(event.url): raise ValueError('Invalid event URL')
-                p=event.model_dump(mode='json',exclude={'reported_date'} if event.reported_date is None else None)
+                excluded={key for key in ('reported_date','publisher','publisher_url') if getattr(event,key) is None}
+                p=event.model_dump(mode='json',exclude=excluded)
                 p['published_at']=parse_stamp(p['published_at'])
                 if p['published_at'] is None: p['time_basis']='unknown'
                 logical=digest([p['symbol'],p['source'],p['url']]); eid=digest(p)
@@ -341,7 +368,7 @@ class Store:
             value=stamp(retry)
             db.execute('UPDATE intel_source_backoff SET retry_at=?,failures=? WHERE source=?',(value,failures,source))
         return value
-    def events(self,symbol,cutoff,limit=100,category=None,*,dated_only=False):
+    def _observations(self,symbol,cutoff,category,dated_only,raw_limit):
         cutoff=parse_stamp(cutoff)
         if cutoff is None: raise ValueError('Invalid cutoff; timezone required')
         with self.connect() as c:
@@ -350,9 +377,62 @@ class Store:
                 AND (? IS NULL OR json_extract(payload,'$.category')=?))
             SELECT * FROM visible WHERE rn=1 AND (NOT ? OR published_at IS NOT NULL)
             ORDER BY COALESCE(published_at,json_extract(payload,'$.reported_date'),captured_at) DESC,captured_at DESC,id LIMIT ?''',
-            (symbol,cutoff,cutoff,category,category,dated_only,min(limit*4,2000))).fetchall()
-        observed=[dict(id=r['id'],captured_at=r['captured_at'],**json.loads(r['payload'])) for r in rows]
+            (symbol,cutoff,cutoff,category,category,dated_only,raw_limit)).fetchall()
+        return [dict(id=r['id'],captured_at=r['captured_at'],**json.loads(r['payload'])) for r in rows]
+
+    def events(self,symbol,cutoff,limit=100,category=None,*,dated_only=False):
+        observed=self._observations(symbol,cutoff,category,dated_only,min(limit*4,2000))
         return collapse_events(observed)[:limit]
+
+    def news_page(self,symbol,cutoff,scope,offset,limit):
+        # Preserve the full group when an overseas copy shares a domestic lead.
+        # Count and filter *before* pagination so older sources remain reachable.
+        observed=[row for row in self._observations(symbol,cutoff,'news',False,-1)
+                  if not platform_credit_only(symbol,row['title'],row['summary'])]
+        rows={row['id']:row for row in observed}
+        order={row['id']:index for index,row in enumerate(observed)}
+        origins={key:provenance(row) for key,row in rows.items()}
+        counts=dict(all=0,domestic=0,overseas=0,english=0,media=0)
+        selected=[]
+        for event in collapse_events(observed):
+            representatives={'all':event['id']}
+            for eid in event['event_ids']:
+                origin=origins[eid]
+                if origin['channel_region'] in ('domestic','overseas'):
+                    representatives.setdefault(origin['channel_region'],eid)
+                if rows[eid]['source'] in ENGLISH_CHANNELS:
+                    representatives.setdefault('english',eid)
+                if origin['media']:
+                    representatives.setdefault('media',eid)
+            for group in representatives:
+                counts[group]+=1
+            if scope in representatives:
+                selected.append((representatives[scope],event))
+        selected.sort(key=lambda pair:order[pair[0]])
+        page=[{**event,**rows[eid],'origin':origins[eid]} for eid,event in selected[offset:offset+limit]]
+        return {'cutoff':parse_stamp(cutoff),'counts':counts,'items':page,'has_more':offset+len(page)<counts[scope]}
+
+    def source_status(self,symbol,config,cutoff):
+        cutoff=parse_stamp(cutoff)
+        if not cutoff: raise ValueError('Invalid cutoff')
+        expected={source:category for source,category,_,_ in sources(symbol,config)}
+        latest={}
+        with self.connect() as c:
+            logs=c.execute('''SELECT collected_at,result FROM intel_sync_log WHERE symbol=?
+                AND collected_at<=? ORDER BY collected_at DESC,id DESC''',(symbol,cutoff))
+            for log in logs:
+                # A historical collection can include multiple pages from one source.
+                # Select its latest entire batch, including failed pages.
+                for receipt in json.loads(log['result']):
+                    source=receipt['source']
+                    if source not in latest:
+                        latest[source]={'source':source,'category':receipt.get('category',expected.get(source)),
+                                        'collected_at':log['collected_at'],'attempts':[]}
+                    if latest[source]['collected_at']==log['collected_at']:
+                        latest[source]['attempts'].append(receipt)
+                if expected.keys() <= latest.keys(): break
+        return [latest.get(source,{'source':source,'category':category,'collected_at':None,'attempts':[]})
+                for source,category in expected.items()]
     def get(self,eid):
         with self.connect() as c: r=c.execute('SELECT * FROM intel_events WHERE id=?',(eid,)).fetchone()
         if r is None: raise KeyError(eid)
@@ -484,12 +564,16 @@ def collect_intelligence(store,symbol,config,client_factory,*,history=False,prem
         for attempt in range(1,attempts+1):
             status=None
             retry_after=None
+            parsing=False
             try:
                 with c.stream('POST' if form else 'GET',url,data=form,headers=headers,follow_redirects=False,timeout=timeout) as response:
                     status=response.status_code
                     retry_after=response.headers.get('Retry-After')
                     response.raise_for_status()
-                    rows=parse_feed(read_bounded(response),symbol,source,category,kind,config)
+                    raw=read_bounded(response)
+                    parsing=True
+                    rows=parse_feed(raw,symbol,source,category,kind,config)
+                    parsing=False
                 received=len(rows)
                 if category=='news' or (category=='filing' and kind=='rss'):
                     rows=[row for row in rows if stock_relevance(symbol,config['name'],row.title,row.summary)]
@@ -499,13 +583,17 @@ def collect_intelligence(store,symbol,config,client_factory,*,history=False,prem
                         'inserted':inserted,'attempts':attempt}
             except Exception as exc:
                 if attempt==attempts or (not isinstance(exc,httpx.RequestError) and status not in (502,503,504)):
-                    if kind=='gdelt': receipt['retry_at']=store.finish_source(source,status,retry_after)
-                    return {**receipt,'status':'failed','http_status':status,'reason':safe_error(exc),'attempts':attempt}
+                    limited=isinstance(exc,SourceRateLimit) or status==429
+                    if kind=='gdelt':
+                        retry=store.finish_source(source,429 if limited else status,retry_after)
+                        if limited: receipt['retry_at']=retry
+                    reason='Upstream rate limit' if isinstance(exc,SourceRateLimit) else 'Invalid source response format' if parsing else safe_error(exc)
+                    return {**receipt,'status':'failed','http_status':status,'reason':reason,'attempts':attempt}
 
     entries=sources(symbol,config)
     if premarket:
         entries=[entry for entry in entries if entry[2] in ('eastmoney','cninfo','sec','sina','official-policy')
-                 or entry[0]=='fed' or entry[0].startswith('google-')]
+                 or entry[0] in ('fed','yahoo-finance-en') or entry[0].startswith('google-')]
     if history:
         name,_=search_identity(symbol,config['name'])
         entries.extend(('eastmoney-news','news','eastmoney',eastmoney_news(name,page)) for page in range(2,7))
@@ -538,6 +626,19 @@ def build_router(path, client_factory=None, instrument_lookup=None):
     def events(symbol:str,cutoff:str|None=None,limit:int=Query(100,ge=1,le=300),category:Category|None=None):
         instrument(symbol)
         try: return store.events(symbol,cutoff or stamp(),limit,category)
+        except ValueError: raise HTTPException(422,'Invalid cutoff')
+
+    @r.get('/api/v1/intel/news')
+    def news(symbol:str,scope:Literal['all','domestic','overseas','english','media']='all',cutoff:str|None=None,
+             offset:int=Query(0,ge=0),limit:int=Query(12,ge=1,le=100)):
+        instrument(symbol)
+        try: return store.news_page(symbol,cutoff or stamp(),scope,offset,limit)
+        except ValueError: raise HTTPException(422,'Invalid cutoff')
+
+    @r.get('/api/v1/intel/source-status')
+    def source_status(symbol:str,cutoff:str|None=None):
+        config=instrument(symbol)
+        try: return store.source_status(symbol,config,cutoff or stamp())
         except ValueError: raise HTTPException(422,'Invalid cutoff')
     @r.get('/api/v1/intel/features')
     def features(symbol:str,cutoff:str|None=None):

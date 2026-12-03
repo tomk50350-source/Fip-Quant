@@ -11,7 +11,13 @@ const pct=(value?:number|null,digits=1)=>value!=null&&Number.isFinite(value)?(va
 const errorText=(error:unknown)=>error instanceof Error?error.message:'本机服务暂时无法连接。';
 type Forecast = {price:number; lo:number; hi:number; version:string; probability:number; price_model?:string; decision_at?:string; shadows?:Record<string,{status:string}>};
 type Outcome = {actual_close:number; price_absolute_error:number|null; price_interval_covered:boolean|null; market_hash:string};
-type ArchiveRow = {id:string; issued_session:string; horizon:number; target:string; generated_at:string; verified_at?:string; forecast:Forecast; outcome?:Outcome; shadow_outcomes?:Record<string,unknown>};
+const priceSources = {
+  baseline: '当时沿用最近收盘价，参考价未使用 AI。',
+  without_ai: '当时按常规数据测算，参考价未使用 AI。',
+  reviewed_input: '当时的价格模型采用了经过 AI 解读和核对的新闻资料。',
+  unconfirmed: '这条档案的资料不足，无法确认 AI 是否参与定价。',
+};
+type ArchiveRow = {id:string; issued_session:string; horizon:number; target:string; generated_at:string; verified_at?:string; forecast:Forecast; price_ai_source?:keyof typeof priceSources; outcome?:Outcome; shadow_outcomes?:Record<string,unknown>};
 type Archive = {items:ArchiveRow[];latest_check?:{checked_at:string; status:string}};
 type Metrics = {n:number; mae:number; rmse:number; brier?:number; direction_accuracy:number|null; direction_coverage:number; equivalent_price_mae:number; interval_coverage?:number; interval_width?:number};
 type Point = {date:string;actual:number;estimate:number};
@@ -58,7 +64,8 @@ function ArchivePanel({instrument}:{instrument:Instrument}) {
           <div className="sr-archive-values"><div><span>当时的参考价</span><b>{currency}{format(row.forecast.price)}</b></div>
             <div><span>实际收盘价</span><b>{row.outcome?currency+format(row.outcome.actual_close):'待收盘核对'}</b></div>
             <div><span>两者相差</span><b>{row.outcome?.price_absolute_error!=null?currency+format(row.outcome.price_absolute_error):'—'}</b></div></div>
-          <div className="sr-detail-content"><p>当时给出的上涨概率为 {pct(row.forecast.probability)}，价格区间为 {currency}{format(row.forecast.lo)} 至 {currency}{format(row.forecast.hi)}。</p>
+          <div className="sr-detail-content"><p>{priceSources[row.price_ai_source ?? 'unconfirmed']}</p>
+            <p>当时给出的上涨概率为 {pct(row.forecast.probability)}，价格区间为 {currency}{format(row.forecast.lo)} 至 {currency}{format(row.forecast.hi)}。</p>
             {row.outcome&&<p>{row.outcome.price_interval_covered==null?'收盘价格的计算口径有变化，本条未比较价差。':row.outcome.price_interval_covered?'实际收盘价落在当时的区间内。':'实际收盘价落在当时的区间外。'}</p>}
             <details className="sr-disclosure"><summary>查看记录明细 <ChevronDown size={15}/></summary><div>
               <p>生成于 {timestamp(row.generated_at)}{row.verified_at?' · 核对于 '+timestamp(row.verified_at):''}</p>

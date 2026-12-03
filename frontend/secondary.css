@@ -126,6 +126,12 @@
 .sr-page .sr-message.warn { background: #fff4e8; color: #734112; }
 .sr-page .sr-receipt { padding-top: 10px; }
 .sr-receipt ul { padding: 0 0 0 24px; line-height: 1.8; color: var(--muted); }
+.sr-receipt li { padding-bottom: 7px; }
+.sr-receipt li time { margin-left: 8px; font-size: 14px; }
+.sr-receipt li > span { display: block; }
+.sr-news-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 12px 0 0; }
+.sr-news-scope label { display: flex; gap: 10px; align-items: center; }
+.sr-page .sr-scope-note { font-size: 14px; margin-top: 8px; }
 .sr-page .sr-empty { padding: 26px 0; }
 .sr-excerpt { border-left: 2px solid var(--sky, #8ec9ff); padding: 0 12px; }
 .sr-history-empty { display: flex; align-items: center; gap: 15px; padding: 27px 0 25px; }

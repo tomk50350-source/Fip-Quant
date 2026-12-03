@@ -4,7 +4,12 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-ALIASES = {'BILI': ('bilibili', '哔哩哔哩', 'b站'), '600487.SH': ('亨通光电', 'hengtong optic-electric')}
+ALIASES = {'BILI': ('bilibili', '哔哩哔哩', 'b站'), '600487.SH': ('亨通光电',)}
+# English publishers use several spellings of the same listed company's name.
+# A mention of its parent group alone does not identify the listed company.
+HENGTONG_NAME = re.compile(r'(?<![a-z0-9])hengtong\s+optic(?:\s*[-‐‑‒–—]\s*|\s+)electric(?![a-z0-9])')
+BILI_ATTRIBUTION = re.compile(r'#(?:bilibili|哔哩哔哩|b站)#|\|bilibili(?=\|)|(?:哔哩哔哩|bilibili)客户端下载')
+BILI_IDENTIFIER = re.compile(r'哔哩哔哩|b站|(?<![a-z0-9])(?:bili|bilibili)(?![a-z0-9])')
 TRACKING = {'gclid', 'fbclid', 'spm', 'from', 'ref', 'source', 'share_source'}
 
 
@@ -12,8 +17,20 @@ def plain(value):
     return unicodedata.normalize('NFKC', value).casefold()
 
 
-def stock_relevance(symbol, company, title, summary):
+def platform_credit_only(symbol, title, summary):
+    if symbol != 'BILI':
+        return False
     text = plain(title + ' ' + summary)
+    article, credits = BILI_ATTRIBUTION.subn(' ', text)
+    return bool(credits and not BILI_IDENTIFIER.search(article))
+
+
+def stock_relevance(symbol, company, title, summary):
+    if platform_credit_only(symbol, title, summary):
+        return False
+    text = plain(title + ' ' + summary)
+    if symbol == '600487.SH' and HENGTONG_NAME.search(text):
+        return True
     code = plain(symbol.split('.')[0])
     aliases = {*ALIASES.get(symbol, ()), plain(company)} - {plain(symbol), code, ''}
     if any(name in text for name in aliases if len(name) >= 2):

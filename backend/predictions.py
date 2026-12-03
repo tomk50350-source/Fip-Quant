@@ -36,6 +36,28 @@ class ReleaseInput(BaseModel):
     model: str | None = None
 
 
+def price_ai_source(forecast, row):
+    """Attribute the issued price only. Separate research trials are never used as evidence of adoption."""
+    model=forecast.get('price_model')
+    weights=forecast.get('weights') or {}
+    if weights=={'M00':1.} and model in (None,'M00'):
+        return 'baseline'
+    release=forecast.get('release') or {}
+    if (not model or forecast.get('fallback_reason') or model!=release.get('model')
+            or weights.get(model,0)<=0):
+        return 'unconfirmed'
+    if release.get('mode')=='no-ai':
+        return 'without_ai'
+    ai_fingerprint=(forecast.get('research_fingerprints') or {}).get('verified-ai')
+    if (release.get('mode')=='verified-ai' and ai_fingerprint and ai_fingerprint==row['ai_fingerprint']
+            and row['freeze_hash'] and row['freeze_hash']==forecast.get('freeze_fingerprint')
+            and row['release_record'] and json.loads(row['release_record'])==release
+            and (release.get('recipe') or {}).get('weights')==weights
+            and row['review_count'] and isinstance(row['ai_score'],(int,float)) and math.isfinite(row['ai_score'])):
+        return 'reviewed_input'
+    return 'unconfirmed'
+
+
 class PredictionArchive:
     def __init__(self,path,instrument,sync,active,clock=utcnow,collect=None,saved_snapshot=None,*,aligned=False,automation=None):
         self.store=Store(path)
@@ -96,17 +118,29 @@ class PredictionArchive:
     def list(self,symbol):
         self.instrument(symbol)
         with self.store.connect() as db:
-            rows=db.execute('''SELECT p.*,o.verified_at,o.payload AS outcome FROM predictions p
-                         LEFT JOIN prediction_outcomes o ON p.id=o.prediction WHERE p.symbol=?
+            rows=db.execute('''SELECT p.*,o.verified_at,o.payload AS outcome,
+                         json_extract(f.payload,'$.fingerprint') AS freeze_hash,
+                         json_extract(f.payload,'$.inputs."verified-ai".fingerprint') AS ai_fingerprint,
+                         json_extract(f.payload,'$.inputs."verified-ai".latest.reviewed_ai_sentiment_7d') AS ai_score,
+                         json_array_length(f.payload,'$.inputs."verified-ai".manifest.reviews') AS review_count,
+                         json_extract(f.payload,'$.releases."' || p.horizon || '"') AS release_record
+                         FROM predictions p LEFT JOIN prediction_outcomes o ON p.id=o.prediction
+                         LEFT JOIN prediction_freezes f ON f.symbol=p.symbol AND f.issued_session=p.issued_session
+                            AND json_extract(p.payload,'$.release.mode')='verified-ai'
+                         WHERE p.symbol=?
                          ORDER BY p.issued_session DESC,p.horizon LIMIT 100''',(symbol,)).fetchall()
             log=db.execute('SELECT checked_at,payload FROM prediction_cycles WHERE symbol=? ORDER BY id DESC LIMIT 1',(symbol,)).fetchone()
             shadows={}
             for outcome in db.execute('''SELECT s.* FROM shadow_outcomes s JOIN predictions p ON p.id=s.prediction
                 WHERE p.symbol=? ORDER BY p.issued_session DESC,p.horizon LIMIT 300''',(symbol,)):
                 shadows.setdefault(outcome['prediction'],{})[outcome['mode']]={'verified_at':outcome['verified_at'],**json.loads(outcome['payload'])}
-        items=[{**{key:row[key] for key in ('id','symbol','issued_session','target','horizon','generated_at','cutoff','verified_at')},
-                'forecast':json.loads(row['payload']),'outcome':json.loads(row['outcome']) if row['outcome'] else None,
-                'shadow_outcomes':shadows.get(row['id'],{})} for row in rows]
+        items=[]
+        for row in rows:
+            forecast=json.loads(row['payload'])
+            items.append({**{key:row[key] for key in ('id','symbol','issued_session','target','horizon','generated_at','cutoff','verified_at')},
+                          'forecast':forecast,'price_ai_source':price_ai_source(forecast,row),
+                          'outcome':json.loads(row['outcome']) if row['outcome'] else None,
+                          'shadow_outcomes':shadows.get(row['id'],{})})
         return {'items':items,'latest_check':dict(checked_at=log['checked_at'],**json.loads(log['payload'])) if log else None}
 
     def log(self,symbol,result):

@@ -94,7 +94,7 @@ class ParserTests(unittest.TestCase):
     def test_added_stock_news_uses_its_own_identity(self):
         config=instrument_config('MSFT','微软')
         ids={entry[0] for entry in sources('MSFT',config)}
-        self.assertEqual(ids,{'eastmoney-news','google-en','google-filings','fed'})
+        self.assertEqual(ids,{'eastmoney-news','google-en','google-filings','fed','yahoo-finance-en'})
         item=dict(title='Microsoft (MSFT) test fixture',content='',date='2025-01-01 10:45:30',
                   url='https://finance.eastmoney.com/a/1.html')
         unrelated=dict(item,title='哔哩哔哩 test fixture')

@@ -418,6 +418,40 @@ def build_provider_router(path, instrument_lookup, *, vault=None, client_factory
         return [{**{key: row[key] for key in row.keys() if key not in ('payload', 'usage')},
                  'result': json.loads(row['payload']), 'usage': json.loads(row['usage'])} for row in rows]
 
+    @router.get('/agents/activity')
+    def activity(symbol: str):
+        instrument_lookup(symbol)
+        with store.events.connect() as db:
+            routes={row['agent']:row['model'] for row in db.execute('SELECT agent,model FROM agent_routes')}
+            # Count the whole per-stock history. A busy role must not hide an older result from another role.
+            records={row['agent']:dict(row) for row in db.execute('''SELECT agent,completed,last_completed,model,
+                CASE agent WHEN 'intelligence' THEN json_extract(payload,'$.reasoning')
+                    WHEN 'audit' THEN json_extract(payload,'$.verdict')
+                    WHEN 'research' THEN json_extract(payload,'$.hypothesis') END AS excerpt FROM (
+                SELECT agent,model,payload,created_at AS last_completed,COUNT(*) OVER(PARTITION BY agent) AS completed,
+                    ROW_NUMBER() OVER(PARTITION BY agent ORDER BY created_at DESC,id DESC) AS rank
+                FROM agent_results WHERE symbol=?) WHERE rank=1''',(symbol,))}
+            grant=db.execute('SELECT state,policy FROM ai_authorizations ORDER BY id DESC LIMIT 1').fetchone()
+            state=grant['state'] if grant else 'disabled'
+            if grant and symbol not in json.loads(grant['policy'])['symbols']:
+                state='outside_scope'
+            experiments={row['mode']:row['count'] for row in db.execute('''SELECT
+                COALESCE(json_extract(result,'$.mode'),'core') AS mode,COUNT(*) AS count
+                FROM runs WHERE symbol=? AND horizon=1 GROUP BY mode''',(symbol,))}
+        roles={}
+        for role in ('intelligence','audit','research'):
+            record=records.get(role,{})
+            excerpt=record.get('excerpt')
+            if isinstance(excerpt,str):
+                excerpt=' '.join(excerpt.split())
+                excerpt=excerpt[:240]+'…' if len(excerpt)>240 else excerpt
+            else:
+                excerpt=None
+            roles[role]={'configured_model':routes.get(role),'completed':record.get('completed',0),
+                         'last_completed':record.get('last_completed'),'last_model':record.get('model'),
+                         'last_excerpt':excerpt or None}
+        return {'symbol':symbol,'automatic_permission':state,'roles':roles,'one_day_experiments':experiments}
+
     @router.post('/agents/run')
     def run(body:AgentInput):
         instrument_lookup(body.symbol)

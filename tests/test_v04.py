@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.credentials import WindowsVault
-from backend.event_quality import collapse_events
+from backend.event_quality import collapse_events, stock_relevance
 from backend.fundamentals import parse_bili, parse_hengtong, sec_observations
 from backend.intelligence import Event, Store, stamp
 from backend.market import CONFIG, calendar, next_sessions
@@ -130,6 +130,21 @@ class ProviderTests(unittest.TestCase):
 
 
 class SourceTests(unittest.TestCase):
+    def test_video_platform_credits_do_not_make_stock_news(self):
+        for credit in ('#bilibili#', '｜bilibili｜', '（哔哩哔哩客户端下载）'):
+            with self.subTest(credit=credit):
+                self.assertFalse(stock_relevance('BILI','哔哩哔哩','本周新番推荐 '+credit,'UP 主分享 '+credit))
+                self.assertTrue(stock_relevance('BILI','哔哩哔哩','本季度财报 '+credit,'哔哩哔哩公布收入'))
+
+    def test_english_spelling_identifies_the_listed_company(self):
+        for spelling in ('Hengtong Optic-Electric', 'HENGTONG OPTIC ELECTRIC', 'Hengtong Optic–Electric',
+                         'Hengtong Optic ‑ Electric', 'Jiangsu Hengtong Optic-Electric Co., Ltd.'):
+            with self.subTest(spelling=spelling):
+                self.assertTrue(stock_relevance('600487.SH', '亨通光电', 'Company filing', spelling))
+        for unrelated in ('Hengtong Group', 'Hengtong Optic-Electrical Parts', 'Telecom industry update'):
+            with self.subTest(unrelated=unrelated):
+                self.assertFalse(stock_relevance('600487.SH', '亨通光电', unrelated, ''))
+
     def test_cn_first_quarter_does_not_treat_percentage_as_cny(self):
         text=('证券代码：600487\n2026 年第一季度报告\n单位：元 币种：人民币\n'
               '营业收入 17,790,560,069.79 13,267,951,777.19 34.09\n'

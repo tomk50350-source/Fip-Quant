@@ -13,9 +13,17 @@ type Filing = {title: string; period: string; url: string; reported_date?: strin
   metric: string; basis: string; value: number; unit: string;
 }[]};
 type Reference = {as_of: string; target: string; price: number; probability: number; lo: number; hi: number;
-  weights?: Record<string, number>; probability_gate?: {status: string}; component_models?: {price: string; probability: string}};
+  weights?: Record<string, number>; probability_gate?: {status: string}; component_models?: {price: string; probability: string};
+  shadows?: Record<string, {status: string}>};
 type Research = {stale: boolean; result: {snapshot: Reference | null; data_hash: string} | null};
-type Archive = {items: {horizon: number; forecast: Reference; issued_session: string}[]};
+type PriceSource = 'baseline' | 'without_ai' | 'reviewed_input' | 'unconfirmed' | 'study';
+type Archive = {items: {horizon: number; forecast: Reference; issued_session: string; price_ai_source?: PriceSource}[]};
+const roles = {intelligence: ['新闻解读', '整理报道中与公司有关的消息。'], audit: ['证据核对', '对照原文，检查解读有没有依据。'],
+  research: ['研究复盘', '根据以往的误差提出实验建议。']} as const;
+type Role = keyof typeof roles;
+type Activity = {roles: Record<Role, {completed: number; configured_model: string | null; last_completed: string | null;
+  last_model: string | null; last_excerpt: string | null}>;
+  automatic_permission: 'active' | 'disabled' | 'paused' | 'revoked' | 'outside_scope'; one_day_experiments: Record<string, number>};
 type Receipt = {category?: string; status: string};
 type Source = 'market' | 'news' | 'filing';
 type Status = {label: string; mode: 'waiting' | 'busy' | 'ok' | 'partial'};
@@ -37,14 +45,15 @@ async function read<T>(path: string): Promise<{value?: T; error?: string}> {
 
 async function loadHome(symbol: string) {
   const stock = encodeURIComponent(symbol);
-  const [market, news, filing, research, archive] = await Promise.all([
+  const [market, news, filing, research, archive, activity] = await Promise.all([
     read<Market>('/market/' + stock),
-    read<News[]>('/intel/events?category=news&limit=30&symbol=' + stock),
+    read<{items: News[]}>('/intel/news?scope=all&limit=30&symbol=' + stock),
     read<Filing[]>('/fundamentals?symbol=' + stock),
     read<Research>('/research/' + stock + '/1'),
     read<Archive>('/predictions?symbol=' + stock),
+    read<Activity>('/agents/activity?symbol=' + stock),
   ]);
-  return {market, news, filing, research, archive};
+  return {market, news: {value: news.value?.items, error: news.error}, filing, research, archive, activity};
 }
 type HomeData = Awaited<ReturnType<typeof loadHome>>;
 
@@ -64,10 +73,10 @@ function currentReference(data: HomeData | null) {
   const lastDate = market?.bars.at(-1)?.[0];
   if (!lastDate) return null;
   const saved = data?.archive.value?.items.find(item => item.horizon === 1 && item.forecast.as_of === lastDate);
-  if (saved) return {reference: saved.forecast, archived: true};
+  if (saved) return {reference: saved.forecast, archived: true, priceSource: saved.price_ai_source ?? 'unconfirmed' as PriceSource};
   const study = data?.research.value;
   if (!study?.stale && study?.result?.data_hash === market?.hash && study?.result?.snapshot?.as_of === lastDate)
-    return {reference: study.result.snapshot, archived: false};
+    return {reference: study.result.snapshot, archived: false, priceSource: 'study' as const};
   return null;
 }
 
@@ -144,7 +153,9 @@ function filingSentence(filing: Filing) {
 
 function headlineMentionsStock(news: News, instrument: Instrument) {
   // Search the headline itself. Market roundups often mention the company only in their summary.
-  const headline = news.title.normalize('NFKC').toLowerCase().replace(/\s[-–|]\s[^–|]{1,48}$/, '');
+  const headline = news.title.normalize('NFKC').toLowerCase()
+    .replace(/(^|[^a-z0-9])hengtong\s+optic(?:\s*[-‐‑‒–—]\s*|\s+)electric(?![a-z0-9])/g, '$1hengtong optic-electric')
+    .replace(/\s[-–|]\s[^–|]{1,48}$/, '');
   const code = instrument.symbol.split('.')[0].toLowerCase();
   const aliases: Record<string, string[]> = {BILI: ['bilibili', 'b站'], '600487.SH': ['hengtong optic-electric']};
   const names = [instrument.name, ...(aliases[instrument.symbol] ?? []), code];
@@ -178,7 +189,9 @@ function Evidence({data, instrument, bars, baseline, supported, referenceKind}: 
       {news ? <><p><a href={news.url} target="_blank" rel="noreferrer">{direct ? '公司报道' : '市场动态'}{newsDate && ' · ' + newsDate}，
         {foreign ? (direct ? '有一篇英文报道提到了这家公司。' : '收录了一篇关于市场的英文报道。') : news.title} <ArrowUpRight/></a></p>
         {foreign && <details className="home-original"><summary>查看外文原标题</summary><p>{news.title}</p></details>}</> :
-        <p>{!data ? '正在读取新闻…' : data.news.error ? '新闻暂时读不到，可重试更新。' : '暂无已收录的新闻。'}</p>}</div></div>
+        <p>{!data ? '正在读取新闻…' : data.news.error ? '新闻暂时读不到，可重试更新。' : '暂无已收录的新闻。'}</p>}
+        <div className="home-news-actions"><a className="home-news-link" href="#intel">查看各来源新闻</a>
+          <a className="home-news-link" href="#intel/overseas">查看海外新闻 <ArrowUpRight/></a></div></div></div>
     <div className="home-evidence-row"><span className="home-evidence-icon"><FileText/></span><div><h3>最新财报 / 公告</h3>
       {filing ? <p><a href={filing.url} target="_blank" rel="noreferrer">{filingSentence(filing)} <ArrowUpRight/></a></p> :
         <p>{!supported ? '这只股票暂未接入财报正文。' : data?.filing.error ? '财报暂时读不到，可重试更新。' : '还没有收录到官方财报。'}</p>}</div></div>
@@ -186,6 +199,49 @@ function Evidence({data, instrument, bars, baseline, supported, referenceKind}: 
     <div className="home-evidence-row"><span className="home-evidence-icon caution"><ShieldAlert/></span><div><h3>风险提醒</h3>
       <p>{baseline ? '目前沿用最近收盘价作为参考，实际价格仍会波动。' : '股价可能走出参考区间，单条新闻也无法确定涨跌。'}</p></div></div>
   </section>;
+}
+
+function AIContribution({data, result}: {data: HomeData | null; result: ReturnType<typeof currentReference>}) {
+  const source = result?.priceSource;
+  const activity = data?.activity.value;
+  const used = source === 'reviewed_input';
+  const verified = !!source && source !== 'unconfirmed';
+  const title = !data ? '正在核对 AI 参与记录…' : !result ? '当前尚无参考价，可查看历史 AI 记录' :
+    !verified ? '本次参考价的 AI 参与情况待核实' : used ? '本次参考价采用了 AI 审核过的新闻信息' : '本次参考价未使用 AI';
+  const reasons: Record<PriceSource, string> = {
+    baseline: '这份盘前记录沿用最近收盘价。', without_ai: '盘前记录采用了使用常规数据的模型。',
+    reviewed_input: '盘前计算时，价格模型读入了经过解读并核对的新闻信息。',
+    unconfirmed: '现有档案无法核对当时采用的全部输入。', study: '这次手动测算使用收盘行情，来自本地计算。',
+  };
+  const permissions: Record<Activity['automatic_permission'], string> = {active: '本股已授权', disabled: '尚未授权',
+    paused: '授权已暂停', revoked: '授权已撤销', outside_scope: '本股不在授权范围内'};
+  return <details className="home-ai panel">
+    <summary><span><Sparkles size={18}/><strong>{title}</strong></span><span>查看参与记录 <ChevronDown size={15}/></span></summary>
+    <div className="home-ai-body">
+      {source && <p>{reasons[source]}{!used && result?.reference.shadows?.['verified-ai']?.status === 'recorded' &&
+        '当日另存的 AI 对照结果只供盘后比较。'}</p>}
+      {activity ? <>
+        <p>盘前自动解读和核对{permissions[activity.automatic_permission]}。以下为这只股票在本机保存的业务记录。</p>
+        <div className="home-ai-roles">{(Object.keys(roles) as Role[]).map(role => {
+          const record = activity.roles[role];
+          const verdicts: Record<string,string> = {supported:'原文支持这条解读。', contradicted:'原文与这条解读不符。', unverified:'现有证据不足。'};
+          const excerpt = role === 'audit' ? verdicts[record.last_excerpt ?? ''] : record.last_excerpt;
+          return <div key={role}><h3>{roles[role][0]}</h3><p>{roles[role][1]}</p>
+            <p>{record.completed && record.last_completed ? '本股已完成 ' + record.completed + ' 次，最近一次为 ' +
+              new Date(record.last_completed).toLocaleString('zh-CN', {hour12: false, timeZoneName: 'short'}) +
+              (record.last_model ? '（' + record.last_model + '）' : '') + '。' : '本股暂无已保存的完成记录。'}</p>
+            <p>{record.configured_model ? '当前配置为 ' + record.configured_model : '尚未选择模型'} · {role === 'research' ? '不直接计算参考价' :
+              used ? '已核对的信息用于本次测算' : verified ? '本次参考价未采用' : '暂无本次采用证据'}</p>
+            {excerpt && <blockquote><strong>{role === 'research' ? '最近研究提出了什么' : role === 'audit' ? '上次核对结果' : '上次保存的解读'}</strong>
+              <p>{excerpt}</p></blockquote>}</div>;
+        })}</div>
+        <p>本股的一日历史实验中，常规行情回放 {activity.one_day_experiments.core ?? 0} 次，
+          无 AI 对照 {activity.one_day_experiments['no-ai'] ?? 0} 次，AI 辅助对照 {activity.one_day_experiments['verified-ai'] ?? 0} 次。
+          接口联调与模拟测试单独记录。</p>
+      </> : <p>{data?.activity.error ? '暂时读不到本股的 AI 工作记录。' : '正在读取本股的 AI 工作记录…'}</p>}
+      <a className="home-news-link" href="#intel">去市场情报，选择报道解读与核对 <ArrowUpRight size={15}/></a>
+    </div>
+  </details>;
 }
 
 export function Home(props: HomeProps) {
@@ -335,6 +391,7 @@ function StockHome({instrument, items, onSelect, onAdd, onBusyChange, onDataChan
           <p>{reference ? '按历史误差估算 · ' + (currency === 'USD' ? '美元' : '人民币') : '生成后显示'}</p></article>
       </div>
     </section>
+    <AIContribution data={data} result={result}/>
     <div className="home-detail"><PriceChart bars={bars} region={region} currency={currency}/>
       <Evidence data={data} instrument={instrument} bars={bars} baseline={baseline} supported={supported} referenceKind={result ? (result.archived ? 'archive' : 'study') : null}/></div>
   </div>;

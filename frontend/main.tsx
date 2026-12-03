@@ -19,13 +19,16 @@ const pages = [
 type Page = typeof pages[number]['id'];
 const selectionKey = 'fip.selectedInstrument';
 
-function currentPage(): Page {
+function currentRoute(): Page | 'intel/overseas' | 'intel/english' {
   const id = location.hash.slice(1) || (location.pathname === '/intel' ? 'intel' : 'home');
+  if (id === 'intel/overseas' || id === 'intel/english') return id;
   return pages.find(page => page.id === id)?.id ?? 'home';
 }
 
 function App() {
-  const [page, setPage] = useState<Page>(currentPage);
+  const [route, setRoute] = useState(currentRoute);
+  const page = route === 'intel/overseas' || route === 'intel/english' ? 'intel' : route;
+  const newsScope = route === 'intel/english' ? 'english' : route === 'intel/overseas' ? 'overseas' : 'all';
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [selected, setSelected] = useState<string | null>(() => {
     try { return localStorage.getItem(selectionKey); } catch { return null; }
@@ -39,7 +42,7 @@ function App() {
   const stock = instruments.find(item => item.symbol === selected) ?? instruments[0];
 
   useEffect(() => {
-    function changeRoute() { setPage(currentPage()); }
+    function changeRoute() { setRoute(currentRoute()); }
     window.addEventListener('hashchange', changeRoute);
     return () => window.removeEventListener('hashchange', changeRoute);
   }, []);
@@ -95,7 +98,7 @@ function App() {
               {instruments.map(item => <option key={item.symbol} value={item.symbol}>{item.name} · {item.symbol}</option>)}
             </select></label>}
         </header>}
-        {page === 'intel' && <MarketPage key={stock.symbol} instrument={stock}/>}
+        {page === 'intel' && <MarketPage key={stock.symbol + newsScope} instrument={stock} initialNewsScope={newsScope}/>}
         {page === 'history' && <HistoryPage key={stock.symbol} instrument={stock}/>}
         {page === 'settings' && <SettingsPage key={stock.symbol} symbol={stock.symbol}/>}
       </>}
