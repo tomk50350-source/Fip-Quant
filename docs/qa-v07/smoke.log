@@ -1,0 +1,7 @@
+Linux Python/SQLite isolated module smoke checks, 2026-12-05. All records are fixtures, not market predictions.
+BACKUP_FIXTURE PASS: integrity, original archive preserved, existing backup not overwritten
+CALENDAR_LIBRARY 4.13.1 600487.SH last_session 2026-12-31 cohort_created True calendar_pending True
+CALENDAR_LIBRARY 4.13.1 BILI last_session 2027-12-03 cohort_created True calendar_pending False
+compileall passed (isolated source files)
+Backup script SHA matches the repository file. Calendar test ran with real installed exchange_calendars and thin dependency adapters; full app did not run.
+Git clone failed: could not resolve host github.com. Full repo regression and Windows/local database migration remain blocked.
