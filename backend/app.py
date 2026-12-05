@@ -1,5 +1,6 @@
 
-import contextlib, hashlib, json, os, re, sqlite3, threading, uuid
+import contextlib, hashlib, json, math, os, re, sqlite3, threading, uuid
+import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -22,6 +23,7 @@ from .research_data import POOLS, load_research
 from .predictions import PredictionArchive
 from .forward_eval import active_cohort, public_cohort, recipe
 from .ai_automation import AgentAutomation
+from . import durable_jobs, persistent_memory
 
 ROOT=Path(__file__).resolve().parents[1]
 DB=Path(os.environ.get('FIP_DB',ROOT/'data'/'fip.sqlite3'))
@@ -29,6 +31,7 @@ DB.parent.mkdir(parents=True,exist_ok=True)
 
 @contextlib.asynccontextmanager
 async def lifespan(application):
+    recover_pending_jobs()
     stop=threading.Event()
     scheduler=threading.Thread(target=prediction_archive.loop,args=(stop,),name='daily-forecast',daemon=True)
     scheduler.start()
@@ -41,6 +44,7 @@ app=FastAPI(title='FIP Quant Research API',version=VERSION,docs_url='/api/docs',
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=['127.0.0.1','localhost','testserver'])
 pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='research')
 lock=threading.Lock()
+startup_recovered=False
 def canonical(v): return json.dumps(v,sort_keys=True,ensure_ascii=False,separators=(',',':'),allow_nan=False)
 def now(): return utcnow().isoformat(timespec='seconds')
 def digest(v): return hashlib.sha256(canonical(v).encode()).hexdigest()
@@ -73,7 +77,8 @@ with db() as cx:
     CREATE TRIGGER IF NOT EXISTS immutable_runs_update BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT,'immutable run'); END;
     CREATE TRIGGER IF NOT EXISTS immutable_runs_delete BEFORE DELETE ON runs BEGIN SELECT RAISE(ABORT,'immutable run'); END;
     ''')
-    cx.execute("UPDATE jobs SET status='failed',finished=?,error='服务重启，原任务未完成，请重新运行' WHERE status IN ('queued','running')",(now(),))
+    durable_jobs.initialize(cx)
+    persistent_memory.initialize(cx)
 
 @app.middleware('http')
 async def same_origin(request: Request, call_next):
@@ -192,30 +197,114 @@ def run_result(symbol,horizon,primary,bm,material=None):
     with db() as cx:
         cx.execute('INSERT OR IGNORE INTO runs VALUES(?,?,?,?,?,?,?)',(run_id,symbol,horizon,primary['hash'],bm['hash'] if bm else '',result['created'],canonical(result)))
     return {'run_id':run_id,'cached':False,'message':result['status']}
-def worker(j,fn):
-    with db() as cx: cx.execute("UPDATE jobs SET status='running' WHERE id=?",(j,))
+def encode_replay_material(material):
+    if material is None:
+        return None
+    # Keep references to immutable datasets, and the exact feature matrix that was submitted.
+    saved={k:v for k,v in material.items() if k not in ('matrix','peer_rows','allowed_models')}
+    saved['matrix']=[[float(v) if math.isfinite(v) else None for v in row] for row in material['matrix']]
+    saved['peer_order']=[stock for stock,_ in material['peer_rows']]
+    if material.get('allowed_models') is not None:
+        saved['allowed_models']=sorted(material['allowed_models'])
+    return saved
+
+def replay(kind,args,saved):
+    if kind=='sync':
+        symbol=args['symbol']
+        return fetch_market(symbol,registered_instrument(symbol))
+    if kind=='pool':
+        return sync_peers(args['region'])
+    if kind!='backtest':
+        raise ValueError('任务类型不支持自动恢复')
+    symbol=args['symbol']
+    registered_instrument(symbol)
+    with db() as cx:
+        primary=snapshot_row(cx,symbol,'primary',args['snapshot'])
+        bm=snapshot_row(cx,symbol,'benchmark',args.get('bm'))
+        if not primary or (args.get('bm') and not bm):
+            raise ValueError('原始行情快照不可用，不能以新数据替换旧研究任务')
+        material=None
+        if args.get('research'):
+            if not saved or saved.get('fingerprint')!=args['research']:
+                raise ValueError('原始研究特征快照不可用')
+            material=dict(saved)
+            material['matrix']=np.asarray(material['matrix'],dtype=float)
+            material['peer_rows']=[]
+            for stock in material.pop('peer_order'):
+                row=snapshot_row(cx,stock,'peer',material['manifest']['peers'].get(stock))
+                if not row:
+                    raise ValueError('原始同行快照不可用')
+                material['peer_rows'].append((stock,json.loads(row['bars'])))
+            if 'allowed_models' in material:
+                material['allowed_models']=set(material['allowed_models'])
+    return run_result(symbol,args['horizon'],primary,bm,material)
+
+def recover_pending_jobs():
+    global startup_recovered
+    with lock:
+        if startup_recovered:
+            return
+        with db() as cx:
+            cx.execute('BEGIN IMMEDIATE')
+            ready=durable_jobs.recover(cx,VERSION)
+        startup_recovered=True
+        for j in ready:
+            pool.submit(worker,j)
+
+def worker(j,fn=None):
+    with db() as cx:
+        cx.execute('BEGIN IMMEDIATE')
+        claimed=durable_jobs.claim(cx,j,VERSION)
+    if claimed is None:
+        return
     try:
-        info=fn()
-        with db() as cx: cx.execute("UPDATE jobs SET status='done', finished=?, summary=? WHERE id=?",(now(),canonical(info),j))
+        info=fn() if fn else replay(*claimed)
+        with db() as cx: durable_jobs.finish(cx,j,summary=info)
     except ValueError as e:
-        with db() as cx: cx.execute("UPDATE jobs SET status='failed', finished=?, error=? WHERE id=?",(now(),str(e)[:300],j))
+        with db() as cx: durable_jobs.finish(cx,j,error=str(e)[:300])
     except Exception as e:
         code=e.response.status_code if isinstance(e,httpx.HTTPStatusError) else None
         reason=f'上游 HTTP {code}；旧数据保留，请稍后重试或使用可信 CSV' if code else '数据源连接、格式或计算发生错误；旧数据保留，请检查网络或使用 CSV'
         print(type(e).__name__,j,flush=True)
-        with db() as cx: cx.execute("UPDATE jobs SET status='failed', finished=?, error=? WHERE id=?",(now(),reason,j))
-def queue(kind,args,fn):
+        with db() as cx: durable_jobs.finish(cx,j,error=reason)
+def queue(kind,args,fn,*,material=None):
     raw=canonical(args)
     with lock:
         with db() as cx:
+            cx.execute('BEGIN IMMEDIATE')
             row=cx.execute("SELECT id FROM jobs WHERE kind=? AND args=? AND status IN ('queued','running')",(kind,raw)).fetchone()
             if row: return {'id':row['id'],'reused':True}
             queued=cx.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
             if queued>=7: raise HTTPException(429,'任务过多，请等待正在运行的任务结束')
             j=uuid.uuid4().hex
             cx.execute('INSERT INTO jobs(id,kind,args,status,created) VALUES(?,?,?,?,?)',(j,kind,raw,'queued',now()))
+            durable_jobs.register(cx,j,VERSION,encode_replay_material(material))
         pool.submit(worker,j,fn)
     return {'id':j,'reused':False}
+
+@app.get('/api/v1/memory')
+def research_memory(symbol:str,cutoff:str|None=None,query:str='',kind:Literal['all','model','prediction','error']='all',limit:int=20,version:str|None=None):
+    registered_instrument(symbol)
+    try:
+        until=cutoff or now()
+        with db() as cx:
+            persistent_memory.refresh(cx,symbol,until)
+            options={} if kind=='all' else {'kinds':(kind,)}
+            return {'symbol':symbol,'cutoff':persistent_memory.utc(until),'items':persistent_memory.search(cx,symbol,until,query=query[:200],limit=limit,version=version,**options)}
+    except ValueError:
+        raise HTTPException(422,'无效的记忆查询范围或截止时间') from None
+
+@app.get('/api/v1/memory/references')
+def research_memory_references(symbol:str,result_id:str):
+    registered_instrument(symbol)
+    with db() as cx:
+        row=cx.execute('''SELECT m.* FROM research_memory_refs_v07 m JOIN agent_results a ON a.id=m.agent_result
+            WHERE a.symbol=? AND a.id=?''',(symbol,result_id)).fetchone()
+    if not row:
+        raise HTTPException(404,'无该次记忆引用记录')
+    item=dict(row); item['memory_ids']=json.loads(item['memory_ids'])
+    return item
+
 @app.get('/api/v1/health')
 def health():
     return {'ok':True,'version':VERSION,'mode':'research_only','broker':False}
@@ -321,7 +410,7 @@ def enqueue_research(req,agent_result=None):
                                 training_end=cohort['train_through'] if cohort else None)
     return queue('backtest',dict(**req.model_dump(),snapshot=primary['hash'],bm=bm['hash'] if bm else '',
                                  research=material['fingerprint'] if material else None,agent_result=agent_result),
-                 lambda:run_result(req.symbol,req.horizon,primary,bm,material))
+                 lambda:run_result(req.symbol,req.horizon,primary,bm,material),material=material)
 
 
 @app.post('/api/v1/experiments/tasks',status_code=202)

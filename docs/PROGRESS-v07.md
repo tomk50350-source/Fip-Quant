@@ -1,0 +1,19 @@
+# V0.7 P0-A: research memory and safe local task replay
+
+Base: codex-dev d2a8c255e4e33bcd9ee8c30b5047be3249718544. This is an incremental development branch, not a production release.
+
+## Implemented in this slice
+
+- Source-backed compact SQLite/FTS5 index of historical experiments, issued predictions and verified outcomes. Research Agent no longer hard-limits itself to the newest four runs; each call selects recent and older records per kind with a 7,000-byte memory budget and records referenced IDs and context digest. No user preferences or arbitrary historical prose are automatically sent upstream.
+- Read-only research memory endpoints under /api/v1/memory and /api/v1/memory/references. Unknown causes remain undetermined. Explicit available-at cutoff and symbol filtering.
+- Local sync, peer sync and backtest jobs keep original IDs, attempts, event log and reproducible research feature matrix / immutable dataset references. A single backend service can replay a safely interrupted job up to three attempts; paid calls, unknown legacy replay inputs and changed versions are not retried. Completed/paused jobs are not awakened. This is full-step replay, not arbitrary Python checkpointing. No paid calls added.
+- Database additions only; do not run multiple backend services against one database. Before launching this branch, stop the existing service and run `python scripts/backup_v07.py data/fip.sqlite3 data/fip-before-v07.sqlite3`. Keep the original backup. To roll back code, stop the service and switch to previous code; the old code ignores new tables. Restore the backup only if necessary after preserving newly created records separately. Never overwrite your live database while it is running.
+- Model VERSION, candidate qualification, active cohorts and existing predictions remain untouched in this commit.
+
+## Validation
+
+Four targeted tests of the two new isolated modules executed in Linux Python/SQLite with synthetic fixtures: 4/4 PASS. Blob fingerprints matched those tested locally. See docs/qa-v07/targeted-tests.log. The integrated app, Windows, actual user database migration, full test suite and real providers have NOT been tested in this environment. Run the full suite and controlled restart integration tests before deployment.
+
+## Not yet implemented
+
+Calendar horizon registration repair; independent approved fact/hypothesis and user preference memory; three-agent memory policy/consent; full event inbox, persistent scheduling, pause/resume UI, transactional budget handling for new AI tasks, automatic post-close research loop, global budget, Windows background launcher, frontend memory and research pages. No real long-term performance improvement claimed. Do not merge yet.

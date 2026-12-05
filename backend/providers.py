@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from .credentials import VaultError, WindowsVault
 from .intelligence import Connection, Gateway, SYSTEM, Store, digest, normalized_url, parse_analysis, stamp
 from .network import SystemProxyUnavailable, outbound_client
+from . import persistent_memory
 
 Agent = Literal['intelligence', 'audit', 'research']
 Protocol = Literal['auto', 'responses', 'chat']
@@ -204,7 +205,7 @@ class ProviderStore:
             return db.execute('''SELECT id,payload FROM agent_results WHERE agent='intelligence'
                 AND symbol=? AND event_id=? ORDER BY created_at DESC,id DESC LIMIT 1''', (symbol, event_id)).fetchone()
 
-    def append(self, body, route, protocol, result, usage, based_on):
+    def append(self, body, route, protocol, result, usage, based_on, *, memory_refs=None):
         record = dict(id=uuid4().hex, agent=body.agent, symbol=body.symbol, event_id=body.event_id,
                       based_on=based_on, provider=route['provider'], model=route['model'], protocol=protocol,
                       created_at=stamp(), result=result.model_dump(), usage=usage)
@@ -213,6 +214,10 @@ class ProviderStore:
                        (record['id'], record['agent'], record['symbol'], record['event_id'], based_on,
                         record['provider'], record['model'], protocol, record['created_at'],
                         json.dumps(record['result'], ensure_ascii=False), json.dumps(usage)))
+            if memory_refs is not None:
+                persistent_memory.initialize(db)
+                db.execute('INSERT INTO research_memory_refs_v07 VALUES(?,?,?,?)',
+                    (record['id'],memory_refs['cutoff'],json.dumps(memory_refs['ids']),memory_refs['digest']))
         return record
 
 
@@ -227,6 +232,7 @@ class AgentCall:
     prompt: str
     event: dict | None
     based_on: str | None
+    memory_refs: dict | None = None
 
 
 def route_revision(store,agent):
@@ -243,21 +249,20 @@ def prepare_agent(store,body):
     route,revision=route_revision(store,body.agent)
     based_on=None
     event=None
+    memory_refs=None
     if body.agent=='research':
         if body.event_id:
             raise HTTPException(422,'研究 Agent 使用本机回测摘要。')
+        cutoff=stamp()
         with store.events.connect() as db:
-            runs=db.execute('SELECT id,result FROM runs WHERE symbol=? ORDER BY rowid DESC LIMIT 4',(body.symbol,)).fetchall()
-            errors=[]
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prediction_cycles'").fetchone():
-                errors=db.execute('SELECT payload FROM prediction_cycles WHERE symbol=? ORDER BY id DESC LIMIT 4',(body.symbol,)).fetchall()
-        if not runs:
-            raise HTTPException(409,'请先完成一组回测。')
-        studies=[json.loads(row['result']) for row in runs]
-        payload={'symbol':body.symbol,'experiments':[{key:study.get(key) for key in
-                 ('run_id','horizon','status','metrics','windows','feature_coverage')} for study in studies],
-                 'observed_failures':[json.loads(row['payload']) for row in errors]}
-        based_on=runs[0]['id']
+            memories=persistent_memory.context(db,body.symbol,cutoff)
+        models=[r for r in memories if r['kind']=='model']
+        if not models:
+            raise HTTPException(409,'请先完成一组有明确时间的回测。')
+        payload={'symbol':body.symbol,'research_memory':memories,
+                 'notice':'Historical metrics are not current facts. Error causes are undetermined unless independently verified.'}
+        based_on=models[0]['source_id']
+        memory_refs={'cutoff':cutoff,'ids':[r['id'] for r in memories],'digest':digest(payload)}
         prompt=RESEARCH_PROMPT
     else:
         if not body.event_id:
@@ -281,7 +286,7 @@ def prepare_agent(store,body):
     cfg,proxy,timeout=store.connection(route['provider'],route['model'],route['protocol'])
     if route_revision(store,body.agent)[1]!=revision:
         raise HTTPException(409,'Agent 路由正在更新，请重试。')
-    return AgentCall(route,revision,cfg,proxy,timeout,json.dumps(payload,ensure_ascii=False),prompt,event,based_on)
+    return AgentCall(route,revision,cfg,proxy,timeout,json.dumps(payload,ensure_ascii=False),prompt,event,based_on,memory_refs)
 
 
 def call_agent(store,body,plan,client_factory,*,output_limit=1200):
@@ -300,7 +305,7 @@ def call_agent(store,body,plan,client_factory,*,output_limit=1200):
     if any(secret and secret in value for secret in (gateway.key,plan.proxy)
            for value in result.model_dump().values() if isinstance(value,str)):
         raise ValueError('Upstream returned credential')
-    return store.append(body,plan.route,protocol,result,usage,plan.based_on)
+    return store.append(body,plan.route,protocol,result,usage,plan.based_on,memory_refs=plan.memory_refs)
 
 
 def provider_client(proxy,timeout):

@@ -74,8 +74,8 @@ class ProviderTests(unittest.TestCase):
                                    published_at='2025-01-01T00:00:00Z')])
             event=event_store.events('BILI',stamp())[0]
             with event_store.connect() as conn:
-                conn.execute('CREATE TABLE runs(id TEXT,symbol TEXT,result TEXT)')
-                conn.execute('INSERT INTO runs VALUES(?,?,?)',('fixture-run','BILI','{}'))
+                conn.execute('CREATE TABLE runs(id TEXT,symbol TEXT,created TEXT,result TEXT)')
+                conn.execute('INSERT INTO runs VALUES(?,?,?,?)',('fixture-run','BILI',stamp(),'{}'))
             vault=TestVault()
             proxies=[]
             def make_client(proxy,timeout):

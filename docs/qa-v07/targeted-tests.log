@@ -1,0 +1,9 @@
+test_crash_recovery_same_id_no_replay_done_or_paid (test_durable_jobs.DurableTests.test_crash_recovery_same_id_no_replay_done_or_paid) ... ok
+test_restart_limit_and_changed_version (test_durable_jobs.DurableTests.test_restart_limit_and_changed_version) ... ok
+test_invalid_cutoff (test_persistent_memory.MemoryTests.test_invalid_cutoff) ... ok
+test_persist_scope_and_cutoff (test_persistent_memory.MemoryTests.test_persist_scope_and_cutoff) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.021s
+
+OK
