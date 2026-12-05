@@ -1,0 +1,6 @@
+test_pending_cohort_resolves_without_reset_or_backfill (test_calendar_v07.CalendarTests.test_pending_cohort_resolves_without_reset_or_backfill) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.007s
+
+OK

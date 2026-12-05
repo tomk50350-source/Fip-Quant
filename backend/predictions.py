@@ -235,16 +235,18 @@ class PredictionArchive:
         current=self.clock()
         cal=calendar(config)
         session=current.astimezone(ZoneInfo(config['tz'])).date().isoformat()
-        start,decision,cutoff=timing(cal,session) if cal.is_session(session) else (None,None,None)
+        covered=cal.first_session.date().isoformat()<=session<=cal.last_session.date().isoformat()
+        start,decision,cutoff=timing(cal,session) if covered and cal.is_session(session) else (None,None,None)
         in_window=cutoff and start<=current<=cutoff
         with self.store.connect() as db:
             issued={row['horizon'] for row in db.execute('SELECT horizon FROM predictions WHERE symbol=? AND issued_session=?',(symbol,session))}
             pending=db.execute('''SELECT p.* FROM predictions p LEFT JOIN prediction_outcomes o ON p.id=o.prediction
                                   WHERE p.symbol=? AND p.target<=? AND o.prediction IS NULL''',(symbol,session)).fetchall()
-        waiting=[row for row in pending if cal.session_close(row['target']).to_pydatetime()+timedelta(minutes=30)<=current]
+        waiting=[row for row in pending if cal.first_session.date().isoformat()<=row['target']<=cal.last_session.date().isoformat()
+                 and cal.is_session(row['target']) and cal.session_close(row['target']).to_pydatetime()+timedelta(minutes=30)<=current]
         wants_forecast=bool(in_window and set(HORIZONS)-issued)
         if not wants_forecast and not waiting:
-            result={'status':'outside_window' if not in_window else 'already_recorded','created':0,'verified':0}
+            result={'status':'calendar_unavailable' if not covered else 'outside_window' if not in_window else 'already_recorded','created':0,'verified':0}
             return self.log(symbol,result) if manual else result
         primary,benchmark=self.snapshot(symbol)
         anchor=cal.previous_session(session).date().isoformat() if wants_forecast else None
@@ -546,7 +548,7 @@ class PredictionArchive:
         def forward(symbol:str):
             config=self.instrument(symbol)
             with self.store.connect() as db:
-                items=[public_cohort(row) for row in db.execute('SELECT * FROM forward_cohorts WHERE symbol=? ORDER BY first_session DESC LIMIT 10',(symbol,))]
+                items=[public_cohort(row,db) for row in db.execute('SELECT * FROM forward_cohorts WHERE symbol=? ORDER BY first_session DESC LIMIT 10',(symbol,)).fetchall()]
                 return {'items':[dict(item,validation={str(h):{mode:evidence(db,item,config,h,mode,self.clock())
                         for mode in item['recipes']} for h in HORIZONS}) for item in items]}
 

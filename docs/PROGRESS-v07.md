@@ -16,4 +16,10 @@ Four targeted tests of the two new isolated modules executed in Linux Python/SQL
 
 ## Not yet implemented
 
-Calendar horizon registration repair; independent approved fact/hypothesis and user preference memory; three-agent memory policy/consent; full event inbox, persistent scheduling, pause/resume UI, transactional budget handling for new AI tasks, automatic post-close research loop, global budget, Windows background launcher, frontend memory and research pages. No real long-term performance improvement claimed. Do not merge yet.
+independent approved fact/hypothesis and user preference memory; three-agent memory policy/consent; full event inbox, persistent scheduling, pause/resume UI, transactional budget handling for new AI tasks, automatic post-close research loop, global budget, Windows background launcher, frontend memory and research pages. No real long-term performance improvement claimed. Do not merge yet.
+
+## P0-B calendar enrollment correction
+
+Cohorts can now register on a confirmed session without 39 confirmed future dates. A pending end uses an empty legacy DB field and null API value, resolved once into an append-only bounds table when the calendar supports the full period. The original cohort ID, first session, model version, training cutoff and recipe remain intact. Report elapsed exchange sessions, matured target sessions and unpaired matured sessions separately. No forecast is manufactured; no release before the calendar confirms the end and the target matures. Unknown current exchange dates cannot initiate forecasts. Existing cohorts are preserved.
+
+Controlled-calendar regression: 1/1 pass in Linux against the new forward_eval module, using dependency stubs and a synthetic limited/extended calendar. This is NOT a verified 2027 exchange schedule. Full integration, calendar-library regression, UI display, Windows and real cohort enrollment remain unverified. Previous prediction records without a cohort must not be backfilled.

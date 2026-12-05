@@ -56,7 +56,7 @@ def forward_qualification(connection,result,model,when):
         raise ValueError('实际固定融合权重须通过完整历史留出期的价格门槛。')
     row=connection.execute('SELECT * FROM forward_cohorts WHERE id=? AND symbol=? AND version=?',
                            (result.get('cohort'),result['symbol'],VERSION)).fetchone()
-    cohort=public_cohort(row)
+    cohort=public_cohort(row,connection)
     if not cohort or cohort['recipes'][mode]!=plan or result.get('training_end')!=cohort['train_through']:
         raise ValueError('发布需要同配方且未参与训练的前瞻验证批次。')
     forward=evidence(connection,cohort,instrument_config(result['symbol']),result['horizon'],mode,

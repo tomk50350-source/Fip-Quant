@@ -401,7 +401,7 @@ def enqueue_research(req,agent_result=None):
             if strict:
                 if req.cohort:
                     cohort=public_cohort(cx.execute('SELECT * FROM forward_cohorts WHERE id=? AND symbol=? AND version=?',
-                                                    (req.cohort,req.symbol,VERSION)).fetchone())
+                                                    (req.cohort,req.symbol,VERSION)).fetchone(),cx)
                     if not cohort: raise HTTPException(404,'找不到当前版本的前瞻批次。')
                 else:
                     cohort=active_cohort(cx,req.symbol,VERSION)
