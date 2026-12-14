@@ -40,7 +40,8 @@ async def lifespan(application):
     finally:
         stop.set()
 
-app=FastAPI(title='FIP Quant Research API',version=VERSION,docs_url='/api/docs',openapi_url='/api/openapi.json',redoc_url=None,lifespan=lifespan)
+APP_VERSION='0.7.1'
+app=FastAPI(title='FIP Quant Research API',version=APP_VERSION,docs_url='/api/docs',openapi_url='/api/openapi.json',redoc_url=None,lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=['127.0.0.1','localhost','testserver'])
 pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='research')
 lock=threading.Lock()
@@ -307,7 +308,7 @@ def research_memory_references(symbol:str,result_id:str):
 
 @app.get('/api/v1/health')
 def health():
-    return {'ok':True,'version':VERSION,'mode':'research_only','broker':False}
+    return {'ok':True,'version':VERSION,'app_version':APP_VERSION,'mode':'research_only','broker':False}
 
 def instrument_item(cx,symbol,config):
     snapshot=active(cx,symbol,'primary')

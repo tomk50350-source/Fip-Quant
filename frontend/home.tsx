@@ -14,10 +14,16 @@ type Filing = {title: string; period: string; url: string; reported_date?: strin
 }[]};
 type Reference = {as_of: string; target: string; price: number; probability: number; lo: number; hi: number;
   weights?: Record<string, number>; probability_gate?: {status: string}; component_models?: {price: string; probability: string};
-  shadows?: Record<string, {status: string}>};
+  news_direction?: {direction:'up'|'down'} | null;
+  shadows?: Record<string, {status: string; reason?:string}>};
 type Research = {stale: boolean; result: {snapshot: Reference | null; data_hash: string} | null};
 type PriceSource = 'baseline' | 'without_ai' | 'reviewed_input' | 'unconfirmed' | 'study';
-type Archive = {items: {horizon: number; forecast: Reference; issued_session: string; price_ai_source?: PriceSource}[]};
+type Archive = {
+  items: {horizon: number; forecast: Reference; issued_session: string; price_ai_source?: PriceSource;
+    outcome?: {news_direction_hit?:boolean}|null}[];
+  latest_automation?: {session:string; status:string; news_ok:boolean; completed:number; detail?:string};
+  schedule_enabled:boolean;
+};
 const roles = {intelligence: ['新闻解读', '整理报道中与公司有关的消息。'], audit: ['证据核对', '对照原文，检查解读有没有依据。'],
   research: ['研究复盘', '根据以往的误差提出实验建议。']} as const;
 type Role = keyof typeof roles;
@@ -201,6 +207,39 @@ function Evidence({data, instrument, bars, baseline, supported, referenceKind}: 
   </section>;
 }
 
+const automationReasons:Record<string,string> = {
+  not_authorized:'当时未获本股授权', no_new_events:'没有新增待审核新闻', missing_key:'无法读取本机密钥',
+  route_changed:'连接或模型已更改，请重新授权', route_or_evidence_missing:'请核对模型、密钥和新闻原文',
+  daily_limit:'当日剩余预算或 Token 不足', deadline:'已到盘前截止时间', already_attempted:'这条新闻已经尝试过',
+  unconfirmed_usage:'当天存在未核实用量，暂停后续调用', unknown_usage:'服务商用量待核实，保留预算预留',
+  upstream_or_validation_failed:'请求或结果校验失败', settled:'调用已完成', failed:'自动分析失败', not_run:'未运行自动分析',
+};
+
+function PremarketActivity({archive}: {archive:Archive}) {
+  const latest=archive.latest_automation;
+  const recent=archive.items.filter(item=>item.horizon===1).slice(0,5);
+  const judged=recent.filter(item=>typeof item.outcome?.news_direction_hit==='boolean');
+  const current=recent[0];
+  const signal=current?.forecast.news_direction;
+  const trial=current?.forecast.shadows?.['verified-ai'];
+  const reason=trial?.reason==='missing_audited_premarket_signal'?'缺少可用的审核信号':
+    trial?.reason==='candidate_or_calibration_unavailable'?'候选模型或校准数据暂不可用':
+    trial?.reason==='frozen_inputs_changed'?'冻结数据不一致':trial?.reason;
+  return <>
+    <p>每日归档{archive.schedule_enabled?'已开启':'已关闭'}。<a href="#settings">查看盘前授权与预算</a></p>
+    {latest && <p>{latest.session} 盘前完成 {latest.completed} 次 AI 调用 · {automationReasons[latest.status]??'请查看运行记录'}
+      {latest.detail&&' · '+latest.detail}{!latest.news_ok&&' · 当次新闻采集未成功'}</p>}
+    {current && <>
+      <p>最近 {recent.length} 份一日档案中，AI 价格对照 {recent.filter(item=>item.forecast.shadows?.['verified-ai']?.status==='recorded').length} 次，
+        正式价格采用 AI {recent.filter(item=>item.price_ai_source==='reviewed_input').length} 次。</p>
+      {trial?.status==='unavailable'&&<p>{current.issued_session} 未生成 AI 价格对照。{reason}</p>}
+      <p>新闻方向实验 · {current.issued_session} {signal?(signal.direction==='up'?'看涨':'看跌'):'无方向信号'}。
+        {judged.length?'最近这些档案中已核验 '+judged.length+' 次，命中 '+judged.filter(item=>item.outcome?.news_direction_hit).length+' 次。':'暂无已核验的方向判断。'}
+        取近七天审核通过的新闻情绪均值方向，仅用于对照。</p>
+    </>}
+  </>;
+}
+
 function AIContribution({data, result}: {data: HomeData | null; result: ReturnType<typeof currentReference>}) {
   const source = result?.priceSource;
   const activity = data?.activity.value;
@@ -220,6 +259,7 @@ function AIContribution({data, result}: {data: HomeData | null; result: ReturnTy
     <div className="home-ai-body">
       {source && <p>{reasons[source]}{!used && result?.reference.shadows?.['verified-ai']?.status === 'recorded' &&
         '当日另存的 AI 对照结果只供盘后比较。'}</p>}
+      {data?.archive.value && <PremarketActivity archive={data.archive.value}/>}
       {activity ? <>
         <p>盘前自动解读和核对{permissions[activity.automatic_permission]}。以下为这只股票在本机保存的业务记录。</p>
         <div className="home-ai-roles">{(Object.keys(roles) as Role[]).map(role => {

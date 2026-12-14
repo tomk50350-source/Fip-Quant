@@ -5,6 +5,7 @@ import {DailyForecastPanel, ModelPicker, ResearchWorkbench, RouteForm, errorMess
   protocolOptions, roles, roleValues} from './v04';
 import type {LoadModels, ModelCatalog, Protocol, Provider, Route} from './v04';
 import './settings.css';
+import {AutomationPanel} from './automation';
 
 type Catalogs = Record<string, ModelCatalog>;
 type Note = {text:string; error?:boolean};
@@ -153,7 +154,7 @@ function ConnectionEditor({item,supported,note,setNote,routes,saveProvider,saveR
     if(!consent||!savedSettings||!item||!form.model.trim())return;
     setBusy('generation');setImportNote(null);
     try{const result=await api('/providers/test',{provider:item.id,model:form.model,protocol:form.protocol,consent:true});
-      setImportNote({text:result.exact_ok?'服务商已返回预期的 OK。':'服务商返回了文本，与测试要求的 OK 有差异。'});
+      setImportNote({text:(result.protocol==='responses'?'Responses':'Chat Completions')+(result.exact_ok?' 已返回预期的 OK。':' 已返回文本，与测试要求的 OK 有差异。')});
     }catch(err){setImportNote({text:errorMessage(err),error:true});}finally{setBusy('');setConsent(false);}
   }
   async function importLocal() {
@@ -182,6 +183,7 @@ function ConnectionEditor({item,supported,note,setNote,routes,saveProvider,saveR
         <button className="secondary" disabled={!!busy||!canCheck} onClick={testConnection}>{busy==='models'?'连接中…':'测试连接'}</button></div>
       <Flash note={note}/>
     </section>
+    <AutomationPanel symbol={symbol} providers={providers} routes={routes} disabled={!!busy}/>
     <details className="panel settings-advanced" open={advanced} onToggle={e=>{
       setAdvanced(e.currentTarget.open);if(e.currentTarget.open)setVisitedAdvanced(true);
     }}>
@@ -211,7 +213,6 @@ function ConnectionEditor({item,supported,note,setNote,routes,saveProvider,saveR
               onBusy={active=>setBusy(active?'route':'')}/>;
           })}</fieldset>:<p>请先保存一个连接。</p>}</Section>
         </>}
-        <Section title="自动分析与预算限制"><BudgetPanel/></Section>
         <Section title="网络与代理"><NetworkPanel/></Section>
         <Section title={'行情导入与每日归档 · '+symbol}><DataPanel key={symbol} symbol={symbol}/><DailyForecastPanel key={symbol} symbol={symbol}/></Section>
         <Section title={'研究工具与高级日志 · '+symbol}><ResearchTools key={symbol} symbol={symbol}
@@ -219,33 +220,6 @@ function ConnectionEditor({item,supported,note,setNote,routes,saveProvider,saveR
       </div>}
     </details>
   </div>;
-}
-
-type Budget = {state:string; day:string; tokens:number; microusd:number; policy:{daily_tokens:number; daily_microusd:number}|null};
-function BudgetPanel() {
-  const [budget,setBudget]=useState<Budget|null>(null);
-  const [note,setNote]=useState<Note|null>(null);
-  const [busy,setBusy]=useState(false);
-  useEffect(()=>{
-    let active=true;
-    api('/agents/automation').then(data=>{if(active)setBudget(data);}).catch(err=>{if(active)setNote({text:errorMessage(err),error:true});});
-    return ()=>{active=false;};
-  },[]);
-  async function transition(action:'resume'|'pause'|'revoke') {
-    setBusy(true);setNote(null);
-    try{setBudget(await api('/agents/automation/'+action,{}));}
-    catch(err){setNote({text:errorMessage(err),error:true});}finally{setBusy(false);}
-  }
-  const active=budget?.state==='active';
-  const paused=budget?.state==='paused';
-  return <><Flash note={note}/>{budget?<><p>{active?'已授权盘前自动分析。':paused?'自动分析已暂停。':'自动分析授权已关闭。'}</p>
-    {(active||paused)&&budget.policy&&<>
-      <dl className="settings-list"><div><dt>每日费用上限</dt><dd>{budget.policy.daily_microusd/1000000} 美元</dd></div>
-        <div><dt>每日 Token 上限</dt><dd>{budget.policy.daily_tokens.toLocaleString()}</dd></div>
-        <div><dt>今天已使用或预留</dt><dd>{budget.tokens.toLocaleString()} Token · {budget.microusd/1000000} 美元</dd></div></dl>
-      <div className="settings-actions"><button className="secondary" disabled={busy} onClick={()=>transition(active?'pause':'resume')}>{active?'暂停自动分析':'按原授权恢复'}</button>
-        <button className="secondary" disabled={busy} onClick={()=>transition('revoke')}>撤销授权</button></div>
-    </>}</>:!note&&<p role="status">读取授权状态…</p>}</>;
 }
 
 function NetworkPanel() {
