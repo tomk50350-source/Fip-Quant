@@ -79,7 +79,7 @@ function App() {
         <a href={'#' + id} key={id} aria-current={page === id ? 'page' : undefined}>
           <Icon size={21} strokeWidth={1.9}/><span>{label}</span></a>)}</nav>
       <Watchlist items={instruments} selected={stock?.symbol} select={select} add={() => setAdding(true)} disabled={busy}/>
-      <div className="workspace-foot"><span><Check size={13} strokeWidth={2.6}/></span>本机工作空间</div>
+      <div className="workspace-foot"><span><Check size={13} strokeWidth={2.6}/></span>本机工作空间 · V0.7.1</div>
     </aside>
     <main id="workspace" className="workspace" tabIndex={-1}>
       {error && <div className="toast bad" role="alert">{error}<button className="secondary" onClick={refreshList}>重新读取</button></div>}

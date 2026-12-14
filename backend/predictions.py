@@ -58,6 +58,33 @@ def price_ai_source(forecast, row):
     return 'unconfirmed'
 
 
+def news_direction(frozen):
+    """Independent one-session hypothesis. Never promoted as a price candidate."""
+    inputs=frozen['inputs'].get('verified-ai',{})
+    score=inputs.get('latest',{}).get('reviewed_ai_sentiment_7d')
+    if not inputs.get('manifest',{}).get('reviews') or score is None or not math.isfinite(score) or score==0:
+        return None
+    return {'rule':'reviewed_sentiment_sign_v1','direction':'up' if score>0 else 'down',
+            'score':score,'fingerprint':inputs['fingerprint']}
+
+
+def latest_automation(row):
+    if not row:
+        return None
+    report=json.loads(row['payload'])
+    ai=next((item for item in report if item.get('source')=='automatic-ai'),{})
+    items=ai.get('items',[])
+    last=items[-1] if items else {}
+    status=ai.get('status','not_run')
+    if status=='checked':
+        status=last.get('status','no_new_events')
+    if status=='skipped':
+        status=ai.get('reason','not_run')
+    news_ok=any(item.get('category')=='news' and item.get('status')=='ok' for item in report)
+    return {'session':row['issued_session'],'status':status,'news_ok':news_ok,
+            'detail':last.get('detail'),'completed':sum(bool(item.get('id')) for item in items)}
+
+
 class PredictionArchive:
     def __init__(self,path,instrument,sync,active,clock=utcnow,collect=None,saved_snapshot=None,*,aligned=False,automation=None):
         self.store=Store(path)
@@ -130,6 +157,9 @@ class PredictionArchive:
                          WHERE p.symbol=?
                          ORDER BY p.issued_session DESC,p.horizon LIMIT 100''',(symbol,)).fetchall()
             log=db.execute('SELECT checked_at,payload FROM prediction_cycles WHERE symbol=? ORDER BY id DESC LIMIT 1',(symbol,)).fetchone()
+            schedule=db.execute('SELECT enabled FROM prediction_schedule WHERE symbol=?',(symbol,)).fetchone()
+            collection=db.execute('''SELECT issued_session,payload FROM premarket_collection
+                WHERE symbol=? ORDER BY issued_session DESC,id DESC LIMIT 1''',(symbol,)).fetchone()
             shadows={}
             for outcome in db.execute('''SELECT s.* FROM shadow_outcomes s JOIN predictions p ON p.id=s.prediction
                 WHERE p.symbol=? ORDER BY p.issued_session DESC,p.horizon LIMIT 300''',(symbol,)):
@@ -141,7 +171,8 @@ class PredictionArchive:
                           'forecast':forecast,'price_ai_source':price_ai_source(forecast,row),
                           'outcome':json.loads(row['outcome']) if row['outcome'] else None,
                           'shadow_outcomes':shadows.get(row['id'],{})})
-        return {'items':items,'latest_check':dict(checked_at=log['checked_at'],**json.loads(log['payload'])) if log else None}
+        return {'items':items,'schedule_enabled':bool(schedule and schedule['enabled']),
+                'latest_automation':latest_automation(collection),'latest_check':dict(checked_at=log['checked_at'],**json.loads(log['payload'])) if log else None}
 
     def log(self,symbol,result):
         with self.store.connect() as db:
@@ -401,6 +432,8 @@ class PredictionArchive:
             # Release the exact forecast shape and fusion weights that were shadowed.
             selected={**used,**used['candidate_shadow']}
             prediction=self.archive_payload(selected,frozen,release,None)
+        if horizon==1:
+            prediction['news_direction']=news_direction(frozen)
         return {**prediction,'decision_at':frozen['decision_at'],'freeze_fingerprint':frozen['fingerprint'],
                 'cohort':cohort['id'] if cohort else None,'training_end':release['training_end'] if not fallback else training_end,
                 'shadows':shadows}
@@ -473,6 +506,9 @@ class PredictionArchive:
                         direction_wrong=(forecast['probability']>=.5)!=(realized>0),
                         price_interval_missed=(not forecast['lo']<=actual[4]<=forecast['hi']) if comparable else None,
                         fallback_reason=forecast.get('fallback_reason')))
+                signal=forecast.get('news_direction')
+                if signal and same_basis and sent['horizon']==1:
+                    payload['news_direction_hit']=(realized>0 if signal['direction']=='up' else realized<0)
                 count+=db.execute('INSERT OR IGNORE INTO prediction_outcomes VALUES(?,?,?)',
                                   (sent['id'],stamp(self.clock()),json.dumps(payload,ensure_ascii=False))).rowcount
                 if forecast.get('cohort') and same_basis:
